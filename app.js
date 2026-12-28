@@ -549,6 +549,15 @@ function paintScene(item) {
 }
 document.addEventListener('scroll', (e) => follow(e.target), { capture: true, passive: true });
 
+// A row's scroll bar shows while the row moves, and goes soon after it stops.
+const resting = new WeakMap();
+document.addEventListener('scroll', ({ target }) => {
+  if (!target.matches?.('main .rail')) return;
+  target.classList.add('moving');
+  clearTimeout(resting.get(target));
+  resting.set(target, setTimeout(() => target.classList.remove('moving'), 900));
+}, { capture: true, passive: true });
+
 // What For you is showing, so a small change can re-rank it without starting over.
 let shown = null;
 const current = (results) => results.map((r) => ({ ...r, source: library.get(r.source.id) || r.source }));
