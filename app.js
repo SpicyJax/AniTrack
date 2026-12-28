@@ -1,4 +1,4 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, bundle, seasonAt, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
 import { browse, similar, loadInfo, loadLengths, setsOf } from './sources.js';
 import * as store from './store.js';
 
@@ -9,7 +9,7 @@ const detail = $('detail');
 const toastBox = $('toast');
 const sheet = $('sheet'); // small menus: reasons and Surprise me
 const library = new Map();
-const state = { view: 'next', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', listKind: '', listStatus: 'done' };
+const state = { view: 'next', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', listKind: '', listStatus: 'done', listFilters: {} };
 let drawing = 0; // rises on every screen change, so late results from an old screen are dropped
 
 function h(tag, props = {}, ...children) {
@@ -259,7 +259,8 @@ function drawSets() {
     drawUpNext();
     if (shown?.done) drawRails(shown.box, rank([...library.values()], currentResults(), followed()));
   }
-  else if (state.view === 'list' && !detail.open && !sheet.open) showList();
+  // Redrawing would close a filter menu that is open.
+  else if (state.view === 'list' && !detail.open && !sheet.open && document.activeElement?.tagName !== 'SELECT') showList();
 }
 
 const progressIn = (set, find) => {
@@ -582,22 +583,40 @@ function genresFor(kind) {
 /* ---------- My list ---------- */
 
 function showList() {
-  const mine = [...library.values()]
-    .filter((e) => e.status === state.listStatus && (!state.listKind || e.kind === state.listKind))
-    .sort((a, b) => b.updated - a.updated);
+  const filters = state.listFilters;
+  const all = [...library.values()].filter((e) => e.status === state.listStatus && (!state.listKind || e.kind === state.listKind));
+  const mine = all.filter((e) => fitsFilters(e, filters)).sort((a, b) => b.updated - a.updated);
+  const filtered = Object.values(filters).some(Boolean);
+  const option = (key) => ([value, text]) => h('option', { value, selected: value === (filters[key] || '') }, text);
+  const select = (label, key, ...options) =>
+    h('select', { 'aria-label': label, onchange: (e) => { filters[key] = e.target.value; showList(); } }, ...options);
+  // Only what this list holds, plus the current choice so it never disappears.
+  const genres = [...new Set([...all.flatMap((e) => e.genres), filters.genre])].filter(Boolean).sort();
+  const decades = [...new Set([...all.map((e) => e.year && `${Math.floor(e.year / 10) * 10}`), filters.years?.slice(0, 4)])].filter(Boolean).sort((a, b) => b - a);
+  const scores = (field) => [9, 8, 7, 6, 5].map((n) => [`${field}-${n}`, `${field === 'rating' ? 'You rated' : 'Average'} ${n} or higher`]);
   const find = finder();
+  // Parts of a series score differently, so a score filter lists them one by one.
+  const canBundle = state.listStatus !== 'no' && !filters.score;
   const together = localStorage.getItem('separate') !== 'yes';
   const meta = { no: whyNot, doing: progressText }[state.listStatus];
-  const groups = together && state.listStatus !== 'no' ? bundle(mine, setOf) : mine.map((e) => ({ entries: [e] }));
+  const groups = together && canBundle ? bundle(mine, setOf) : mine.map((e) => ({ entries: [e] }));
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restore(file) });
   view.replaceChildren(
     h('h1', {}, 'My list'),
     chips(STATUSES, state.listStatus, (s) => { state.listStatus = s; showList(); }, 'row pairs', 'Status'),
     chips({ '': 'All', ...TABS }, state.listKind, (k) => { state.listKind = k; showList(); }, 'row kinds', 'Format'),
-    state.listStatus !== 'no' ? h('label', { className: 'switch' },
+    all.length || filtered ? h('div', { className: 'row' },
+      select('Genre', 'genre', [['', 'All genres'], ...genres.map((g) => [g, g])].map(option('genre'))),
+      select('Score', 'score', option('score')(['', 'Any score']),
+        h('optgroup', { label: 'Your rating' }, [...scores('rating'), ['unrated', 'Not rated yet']].map(option('score'))),
+        h('optgroup', { label: 'Average score' }, scores('score').map(option('score')))),
+      select('Release year', 'years', [['', 'Any year'], ...decades.map((d) => [`${d}-${Number(d) + 9}`, `${d}s`])].map(option('years'))),
+      filtered && h('button', { className: 'btn', onclick: () => { state.listFilters = {}; showList(); } }, 'Clear filters')) : '',
+    filtered && mine.length ? h('p', { className: 'soft', role: 'status' }, `${mine.length} of ${all.length} titles`) : '',
+    canBundle ? h('label', { className: 'switch' },
       h('input', { type: 'checkbox', checked: together, onchange: (e) => { localStorage.setItem('separate', e.target.checked ? 'no' : 'yes'); showList(); } }),
       'Bundle series together') : '',
-    mine.length ? h('div', { className: 'grid', role: 'list' }, groups.map((g) => (g.set ? setCard(g.set, find) : card(g.entries[0], meta?.(g.entries[0]))))) : h('p', {}, state.listStatus === 'no'
+    mine.length ? h('div', { className: 'grid', role: 'list' }, groups.map((g) => (g.set ? setCard(g.set, find) : card(g.entries[0], meta?.(g.entries[0]))))) : h('p', {}, filtered && all.length ? 'No titles match these filters.' : state.listStatus === 'no'
       ? 'Nothing here. Titles you turn down in For you are kept here, so you can change your mind.'
       : 'Nothing here yet. Find a title in Browse and add it.'),
     h('h2', {}, 'Backup'),

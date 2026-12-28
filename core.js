@@ -242,6 +242,16 @@ export function yearRange(text) {
   return from ? [from, to] : null;
 }
 
+// My list filters. `score` is "rating-8" (your own, 8 or higher), "score-8"
+// (the catalog's average) or "unrated"; an empty filter lets everything through.
+export function fitsFilters(e, { genre, years, score }) {
+  const range = yearRange(years);
+  const [field, least] = (score || '').split('-');
+  return (!genre || e.genres.includes(genre))
+    && (!range || (e.year >= range[0] && e.year <= range[1]))
+    && (!score || (score === 'unrated' ? e.rating == null : e[field] != null && e[field] >= Number(least)));
+}
+
 // Finished titles by the year they came out, newest first.
 export function yearStats(library, kind) {
   const done = library.filter((e) => e.status === 'done' && (!kind || e.kind === kind));

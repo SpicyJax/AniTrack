@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, markExtras, bundle, yearRange, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -127,6 +127,18 @@ test('surprise respects its filters and avoids repeating itself', () => {
   for (const r of [0, 0.5, 0.99]) assert.equal(surprise(pools, { from: 'want', last: 'W1' }, () => r).id, 'W2');
   assert.equal(surprise(pools, { from: 'fresh', last: 'F' }).id, 'F');
   assert.equal(surprise(pools, { kind: 'book' }), null);
+});
+
+test('my list filters', () => {
+  const e = entry('A', 8, { genres: ['Drama'], year: 2012, score: 7.4 });
+  const bare = entry('B', null, { year: null, score: null });
+  assert.ok(fitsFilters(e, {}) && fitsFilters(bare, {}));
+  assert.ok(fitsFilters(e, { genre: 'Drama', years: '2010-2019', score: 'rating-8' }));
+  assert.ok(!fitsFilters(e, { genre: 'Action' }));
+  assert.ok(!fitsFilters(e, { score: 'rating-9' }));
+  assert.ok(fitsFilters(e, { score: 'score-7' }) && !fitsFilters(e, { score: 'score-8' }));
+  assert.ok(!fitsFilters(bare, { score: 'score-5' }) && !fitsFilters(bare, { years: '2010-2019' }));
+  assert.ok(fitsFilters(bare, { score: 'unrated' }) && !fitsFilters(e, { score: 'unrated' }));
 });
 
 test('time spent', () => {
