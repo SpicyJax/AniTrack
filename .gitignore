@@ -1,0 +1,8 @@
+# Local settings and anything private
+.claude/
+.env*
+*.key
+*.pem
+
+# Personal list backups
+next-up-*.json
