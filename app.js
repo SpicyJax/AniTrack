@@ -1,4 +1,4 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, byGenre, genreTaste, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
 import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, loadVolumes, setsOf } from './sources.js';
 import * as store from './store.js';
 import { playfulCat } from './cats.js';
@@ -8,10 +8,10 @@ const view = $('view');
 const detail = $('detail');
 // Kept by reference: redrawing a dialog that holds it takes it off the page.
 const toastBox = $('toast');
-const sheet = $('sheet'); // small menus: reasons and Surprise me
+const sheet = $('sheet'); // small menus, such as reasons
 const menu = $('menu');
 const library = new Map();
-const state = { view: 'next', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', listKind: '', listStatus: 'done', listFilters: {}, filtersOpen: false };
+const state = { view: 'next', forYou: '', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', listKind: '', listStatus: 'done', listFilters: {}, filtersOpen: false };
 let drawing = 0; // rises on every screen change, so late results from an old screen are dropped
 
 function h(tag, props = {}, ...children) {
@@ -134,45 +134,70 @@ function openSheet(...content) {
 
 /* ---------- Surprise me ---------- */
 
-const luck = { from: '', kind: '', last: undefined };
-// For you may not have been opened yet, so a few matches are looked up here.
-let quick = { results: [] };
-async function findQuick(sources) {
-  quick = { results: [], busy: true };
-  for (const source of sources.slice(0, 3)) {
-    try { quick.results.push({ source, items: await similarTo(source) }); } catch (error) { quick.error = error; }
-  }
-  quick.busy = false;
-  if (sheet.open && $('sheet-title')?.textContent === 'Surprise me') openSurprise();
+// Titles from the list and from every series on it. Neither For you nor Surprise me offers them.
+const mine = () => [...library.values()].flatMap((e) => [e, ...(e.status === 'no' ? [] : setOf(e)?.parts || [])]);
+
+// A test for titles that are new: not on the list, not part of a series on it, not turned down.
+function isNew() {
+  const known = new Set(mine().flatMap(identity));
+  const blocked = blocker([...library.values()]);
+  return (i) => !i.upcoming && !identity(i).some((id) => known.has(id)) && !blocked(i);
 }
-function openSurprise() {
+
+let surprised = []; // shown lately, so they do not come straight back
+async function pickSurprise() {
   const entries = [...library.values()];
-  const want = entries.filter((e) => e.status === 'want');
-  const results = shown?.results.length ? shown.results : quick.results;
-  const ranked = results.length ? rank(entries, current(results), followed()) : {};
-  const fresh = Object.values(ranked).flatMap((items) => items.slice(0, 8)); // only the stronger matches
-  const item = surprise({ want, fresh }, luck);
-  luck.last = item?.id;
-  const sources = pickSources(entries);
-  if (!results.length && !quick.busy && sources.length && luck.from !== 'want') findQuick(sources);
-  const none = luck.from === 'want' ? 'Nothing here on your Watch later list. Try New to me, or another format.'
-    : quick.busy ? 'Finding something for you…'
-      : quick.error && !results.length ? quick.error.message
-        : !sources.length ? 'Finish a title or add some to Watch later first, so there is something to pick from.' : 'Nothing to pick from here. Try another format.';
-  const set = (key) => (value) => { luck[key] = value; openSurprise(); };
-  openSheet(
-    h('h1', { id: 'sheet-title' }, 'Surprise me'),
-    chips({ '': 'Either', want: 'Watch later', fresh: 'New to me' }, luck.from, set('from'), 'row kinds', 'Pick from'),
-    chips({ '': 'All', ...TABS }, luck.kind, set('kind'), 'row kinds', 'Format'),
-    item
-      ? h('div', { className: 'head' }, cover(item), h('div', {},
-        h('h2', {}, item.title),
-        h('p', { className: 'soft' }, [KIND_NAME[item.kind], item.year].filter(Boolean).join(', ')),
-        h('p', {}, item.status === 'want' ? 'From your Watch later list' : reason(item))))
-      : h('p', { role: 'status' }, none),
-    h('div', { className: 'row' },
-      item && h('button', { className: 'btn main', onclick: () => { sheet.close(); openDetail(item); } }, 'See details'),
-      h('button', { className: 'btn', onclick: openSurprise }, item ? 'Pick another' : 'Try again')));
+  for (const e of entries) await keptSets(e);
+  let results = shown?.results || [];
+  if (!results.length) {
+    // For you may not have been opened yet, so look up a few matches here.
+    const found = await Promise.allSettled(pickSources(entries).slice(0, 3).map(async (source) => ({ source, items: await similarTo(source) })));
+    results = found.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  }
+  let pool = Object.values(rank(entries, current(results), mine())).flatMap((items) => items.slice(0, 12)).filter(isNew());
+  if (!pool.length) {
+    const kinds = Object.keys(KINDS);
+    pool = (await popularIn(kinds[Math.floor(Math.random() * kinds.length)], '')).filter(isNew());
+  }
+  for (let tries = 0; tries < 6 && pool.length; tries++) {
+    const item = surprise(pool, surprised);
+    surprised = [...surprised, item.id].slice(-15);
+    // The list may hold a part of its series that has not been looked up yet.
+    await setsFor(item).catch(() => {});
+    if (!(setOf(item)?.parts || []).some((p) => entryFor(p))) return item;
+    pool = pool.filter((i) => i !== item);
+  }
+  return null;
+}
+
+// One title on a card of its own.
+function openSurprise() {
+  let turn = 0;
+  const card = h('div', { className: 'wonder-card' });
+  const box = h('dialog', { className: 'wonder', 'aria-label': 'Surprise me', onclick: (e) => { if (e.target === box) box.close(); }, onclose: () => { turn = -1; box.remove(); } },
+    h('button', { className: 'round', 'aria-label': 'Close', onclick: () => box.close() }, '✕'), card);
+  const again = (text) => h('button', { className: 'btn', onclick: deal }, text);
+  async function deal() {
+    const now = ++turn;
+    card.replaceChildren(h('div', { className: 'shuffle', role: 'status' }, h('i'), h('i'), h('i'), h('span', { className: 'unseen' }, 'Finding something for you')));
+    try {
+      const item = await pickSurprise();
+      if (turn !== now) return;
+      if (!item) return card.replaceChildren(h('p', {}, 'Nothing new to show right now.'), again('Try again'));
+      const about = h('p', { className: 'about' }, item.synopsis || '');
+      card.replaceChildren(h('div', { className: 'deal' }, cover(item),
+        h('h1', {}, item.title),
+        h('p', { className: 'soft' }, [KIND_NAME[item.kind], item.year, item.score && `★ ${item.score.toFixed(1)}`].filter(Boolean).join(', ')),
+        item.genres.length > 0 && h('p', { className: 'soft' }, item.genres.slice(0, 3).join(', ')), about,
+        h('div', { className: 'row' }, h('button', { className: 'btn main', onclick: () => { box.close(); openDetail(item); } }, 'See details'), again('Another one'))));
+      if (!item.synopsis) loadInfo(item).then((info) => { if (turn === now) about.textContent = info.synopsis || ''; }, () => {});
+    } catch (error) {
+      if (turn === now) card.replaceChildren(problem(error, deal));
+    }
+  }
+  document.body.append(box);
+  box.showModal();
+  deal();
 }
 
 /* ---------- Recommendations ---------- */
@@ -229,11 +254,6 @@ const setOf = (entry) => {
   return list.find((s) => s.id === entry.set) || list[0];
 };
 
-// Every part of the series already started, so For you never offers one out of order.
-const followed = () => [...library.values()]
-  .filter((e) => e.status === 'done' || e.status === 'doing')
-  .flatMap((e) => setOf(e)?.parts || []);
-
 // Fast lookups when a screen checks many titles against the list.
 function finder() {
   const index = new Map();
@@ -273,8 +293,9 @@ async function gatherSets() {
 
 function drawSets() {
   if (state.view === 'next') {
+    if (!state.forYou) return;
     drawUpNext();
-    if (shown?.done) drawRails(shown.box, rank([...library.values()], current(shown.results), followed()));
+    if (shown?.done) drawRails();
   }
   // Redrawing would close a filter menu that is open.
   else if (state.view === 'list' && !detail.open && !sheet.open && document.activeElement?.tagName !== 'SELECT') showList();
@@ -365,11 +386,11 @@ function drawUpNext() {
   const after = new Map();
   for (const { set } of bundle(started, setOf)) {
     const next = set && nextPart(set.parts, (p) => find(p)?.status);
-    if (next && !next.upcoming && !blocked(next)) after.set(next, set.name);
+    if (next && next.kind === state.forYou && !next.upcoming && !blocked(next)) after.set(next, set.name);
   }
   sequels = after;
   drawHero();
-  upNext.replaceChildren(...(after.size ? [h('h2', {}, 'Next in your sets'), cards('rail', [...after.keys()], (i) => `Next in ${after.get(i)}`, true)] : []));
+  upNext.replaceChildren(...(after.size ? [h('h2', {}, 'Next in your sets'), cards('rail', [...after.keys()], (i) => `Next in ${after.get(i)}`)] : []));
 }
 
 // Wide artwork, or the poster blurred to fill the space where a catalog has none.
@@ -388,16 +409,16 @@ let hero = h('div');
 let picks = {};
 let featured = null;
 async function drawHero() {
-  const candidates = [...sequels.keys(), ...Object.values(picks).flat().sort((a, b) => b.points - a.points)];
+  const candidates = [...sequels.keys(), ...(picks[state.forYou] || [])];
   // Stay on the same title while more results load.
   const item = candidates.find((i) => i.id === featured?.id) || candidates[0];
   if (!item) {
     featured = null;
-    hero.replaceChildren(h('h1', {}, 'What’s next'));
+    hero.replaceChildren(h('h1', {}, KINDS[state.forYou]));
     return;
   }
-  const isNew = featured?.id !== item.id;
-  if (!isNew) item.banner ??= featured.banner;
+  const changed = featured?.id !== item.id;
+  if (!changed) item.banner ??= featured.banner;
   featured = item;
   const art = backdrop(item);
   hero.replaceChildren(h('section', { className: 'hero', 'aria-label': 'Featured' }, art,
@@ -406,7 +427,7 @@ async function drawHero() {
       h('h1', {}, item.title),
       h('p', { className: 'soft' }, [KIND_NAME[item.kind], item.year, ...item.genres.slice(0, 2)].filter(Boolean).join(', ')))),
     h('div', { className: 'row' }, h('button', { className: 'btn main', onclick: () => openDetail(item) }, 'See details'))));
-  if (!isNew || item.banner !== undefined || !['anime', 'manga', 'tv'].includes(item.kind)) return;
+  if (!changed || item.banner !== undefined || !['anime', 'manga', 'tv'].includes(item.kind)) return;
   try {
     item.banner = (await loadInfo(item)).banner || '';
     if (item.banner && featured === item) hero.querySelector('.backdrop')?.replaceWith(backdrop(item));
@@ -460,49 +481,25 @@ document.addEventListener('scroll', ({ target }) => {
   popping = requestAnimationFrame(() => { popping = 0; popInView(target); });
 }, { capture: true, passive: true });
 
-// The + on a poster asks first: one tap used to finish a whole season.
-function askStatus(item, done) {
-  const reading = item.kind === 'manga' || item.kind === 'book';
-  const ask = h('dialog', { className: 'ask', 'aria-label': `Add ${item.title}`, onclick: (e) => { if (e.target === ask) ask.close(); }, onclose: () => ask.remove() },
-    h('p', { className: 'name' }, item.title),
-    ...Object.entries({ done: 'Finished it', doing: reading ? 'Reading it now' : 'Watching it now', want: reading ? 'Read later' : 'Watch later' }).map(([status, text]) =>
-      h('button', { className: 'btn', onclick: async () => { ask.close(); if (await save(item, { status })) done(status); } }, text)),
-    h('button', { className: 'btn quiet', onclick: () => ask.close() }, 'Cancel'));
-  document.body.append(ask);
-  ask.showModal();
-}
-
-function card(item, meta = facts(item), canTurnDown = false) {
+function card(item, meta = facts(item)) {
   const el = h('div', { className: 'card', role: 'listitem' });
-  const quick = h('button', { className: 'quick' });
   const art = cover(item);
   const mark = h('span', { className: 'mark' });
   art.append(mark);
-  const paint = () => {
+  el.paint = () => {
     const entry = entryFor(item);
-    mark.replaceChildren(tag(entry?.status));
-    quick.classList.toggle('in', !!entry);
-    quick.classList.toggle('rated', entry?.status === 'done' && !!entry.rating);
-    quick.textContent = !entry ? '+' : entry.status === 'done' ? (entry.rating ? `${entry.rating}/10` : '✓') : entry.status === 'no' ? '✕' : '…';
-    quick.setAttribute('aria-label', entry ? `Edit ${item.title}, ${STATUSES[entry.status]}${entry.rating ? `, rated ${entry.rating}` : ''}` : `Add ${item.title}`);
+    const label = tag(entry?.status);
+    if (label && entry.rating) label.append(` ★ ${entry.rating}`);
+    mark.replaceChildren(label);
   };
-  quick.onclick = () => (entryFor(item) ? openDetail(item) : askStatus(item, (status) => {
-    paint();
-    toast(`Added ${item.title}`, status === 'done' ? 'Rate it' : 'Open', () => openDetail(item));
-  }));
-  el.paint = paint;
   el.finished = () => entryFor(item)?.status === 'done';
-  paint();
-  el.append(
-    h('button', { className: 'open', onclick: () => openDetail(item) }, art, h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)),
-    canTurnDown ? h('button', { className: 'quick no', 'aria-label': `Not interested in ${item.title}`, onclick: () => askWhy(item) }, '✕') : '',
-    quick,
-  );
+  el.paint();
+  el.append(h('button', { className: 'open', onclick: () => openDetail(item) }, art, h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)));
   return el;
 }
 
-const cards = (className, items, meta, canTurnDown) =>
-  h('div', { className, role: 'list' }, items.map((i) => card(i, meta?.(i), canTurnDown)));
+const cards = (className, items, meta) =>
+  h('div', { className, role: 'list' }, items.map((i) => card(i, meta?.(i))));
 
 function chips(options, current, pick, className = 'row', label) {
   return h('div', { className, role: 'group', 'aria-label': label },
@@ -520,30 +517,50 @@ function problem(error, retry) {
 let shown = null;
 const current = (results) => results.map((r) => ({ ...r, source: library.get(r.source.id) || r.source }));
 
+// First the format, then its rows by genre.
+const ICONS = {
+  anime: 'M12 3l2.200 5.800L20 11l-5.800 2.200L12 19l-2.200-5.800L4 11l5.800-2.200zM19 16l.8 2.200L22 19l-2.200.8L19 22l-.8-2.200L16 19l2.200-.8z',
+  manga: 'M12 6c-2-1.500-5-2-9-2v14c4 0 7 .5 9 2 2-1.500 5-2 9-2V4c-4 0-7 .5-9 2zM12 6v14M6 8.500h3M6 12h3M15 8.500h3M15 12h3',
+  tv: 'M3 7h18v12H3zM8 3l4 4 4-4M7 22h10',
+  movie: 'M3 9h18v11H3zM3 9l1-4.500 17-1V9M8 4.300L6.500 9M13.500 4L12 9M19 3.700L17.500 9',
+  book: 'M5 4.500A2.500 2.500 0 0 1 7.500 2H19v16H7.500A2.500 2.500 0 0 0 5 20.500zM5 20.500A2 2 0 0 0 7 22h12v-4M9 7h6',
+};
+function showFormats() {
+  shown = null;
+  const latest = [...library.values()].sort((a, b) => b.updated - a.updated);
+  view.replaceChildren(h('h1', { className: 'middle' }, 'What are you in the mood for?'),
+    h('div', { className: 'formats' }, Object.entries(KINDS).map(([kind, name]) => {
+      const own = latest.filter((e) => e.kind === kind && e.status !== 'no');
+      const tile = h('button', { className: `format ${kind}`, onclick: () => { state.forYou = kind; scrollTo(0, 0); showNext(++drawing); } });
+      const src = own.find((e) => e.cover)?.cover;
+      if (src) {
+        const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src });
+        img.onerror = () => img.remove();
+        tile.append(img);
+      }
+      const icon = h('span', { className: 'icon' });
+      icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[kind]}"/></svg>`;
+      tile.append(icon, h('span', { className: 'name' }, name), h('span', { className: 'meta' }, own.length ? `${own.length} on your list` : 'Start exploring'));
+      return tile;
+    })));
+  gatherSets();
+}
+
 async function showNext(turn) {
+  if (!state.forYou) return showFormats();
   const entries = [...library.values()];
   const sources = pickSources(entries);
-  shown = null;
   hero = h('div');
   picks = {};
-  view.replaceChildren(hero);
   upNext = h('div');
-  drawUpNext();
-  if (!sources.length) {
-    view.append(
-      h('p', {}, entries.length
-        ? 'Recommendations come from titles you finished and rated 6 or higher, or haven’t rated yet. Add one to get started.'
-        : 'Add a few titles you’ve already finished. Recommendations for anime, manga, TV shows, movies and books will appear here.'),
-      h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'), upNext);
-    gatherSets();
-    return;
-  }
-  const status = h('p', { className: 'soft', role: 'status' }, 'Finding matches…');
+  const status = h('p', { className: 'soft middle', role: 'status' }, sources.length ? 'Finding matches…' : 'Popular titles for now. Finish and rate a few, and this page will follow your taste.');
   const rails = h('div');
-  view.append(status, upNext, rails);
-
   const results = [];
-  shown = { ids: sources.map((s) => s.id).join(), box: rails, results, done: false };
+  shown = { ids: sources.map((s) => s.id).join(), box: rails, results, done: false, turn };
+  view.replaceChildren(
+    chips(TABS, state.forYou, (kind) => { state.forYou = kind; showNext(++drawing); }, 'tabs', 'Format'),
+    hero, status, upNext, rails);
+  drawUpNext();
   let failure;
   // Series already looked up come from this device, so they show at once.
   for (const e of entries) await keptSets(e);
@@ -560,12 +577,24 @@ async function showNext(turn) {
     if (turn !== drawing) return;
     status.textContent = `Finding matches… ${results.length} of ${sources.length} titles checked`;
     // Draw the first results at once, then the finished ranking.
-    if (results.length === 1 || source === sources.at(-1)) drawRails(rails, rank([...library.values()], results, followed()));
+    if (results.length === 1 && sources.length > 1) drawRails();
   }
   shown.done = true;
-  status.textContent = `Based on ${results.length} ${results.length === 1 ? 'title' : 'titles'} you finished.`;
-  if (failure) view.append(problem(failure, () => go('next')));
+  drawRails();
+  if (sources.length) status.textContent = `Based on ${results.length} ${results.length === 1 ? 'title' : 'titles'} you finished.`;
+  if (failure) view.append(problem(failure, () => showNext(++drawing)));
   gatherSets();
+}
+
+// Rows that hold few matches are topped up with what is popular in that genre.
+const popular = new Map();
+const asking = new Map(); // the same, still on the way
+async function popularIn(kind, genre) {
+  const key = `${kind}:${genre}`;
+  if (popular.has(key)) return popular.get(key);
+  if (!asking.has(key)) asking.set(key, browse({ kind, genre, q: '', years: '', sort: 'popular', page: 1 }).finally(() => asking.delete(key)));
+  popular.set(key, (await asking.get(key)).items);
+  return popular.get(key);
 }
 
 const votes = (n) => `${n.toLocaleString()} ${n === 1 ? 'vote' : 'votes'}`;
@@ -573,18 +602,50 @@ const reason = (i) => i.fans
   ? `${votes(i.fans.votes)} from fans of ${i.fans.of}`
   : `Because of ${i.because.slice(0, 2).join(' and ')}`;
 
-function drawRails(box, ranked) {
-  picks = ranked;
+function drawRails() {
+  const { box, results, done, turn } = shown;
+  const kind = state.forYou;
+  const entries = [...library.values()];
+  picks = rank(entries, current(results), mine(), 70);
   drawHero();
-  const scrolled = Object.fromEntries([...box.querySelectorAll('.rail')].map((r) => [r.dataset.kind, r.scrollLeft]));
-  const rows = Object.entries(ranked).filter(([, items]) => items.length);
-  box.replaceChildren(...rows.flatMap(([kind, items]) => {
-    const rail = cards('rail', items, reason, true);
-    rail.dataset.kind = kind;
-    return [h('h2', {}, KINDS[kind]), rail];
-  }));
-  if (!rows.length) box.append(h('p', {}, 'No suggestions left. Finish and rate more titles, or undo a choice in My list under Not interested.'));
-  for (const rail of box.querySelectorAll('.rail')) rail.scrollLeft = scrolled[rail.dataset.kind] || 0;
+  const scrolled = Object.fromEntries([...box.querySelectorAll('.rail')].map((r) => [r.dataset.genre, r.scrollLeft]));
+  const groups = byGenre(picks[kind]);
+  if (done) {
+    // At least six rows, starting with the genres rated best.
+    const taste = genreTaste(entries);
+    const more = genresFor(kind).filter((g) => (taste[g] ?? 0) >= 0).sort((a, b) => (taste[b] ?? 0) - (taste[a] ?? 0));
+    for (const g of more) if (groups.length < 6 && !groups.some(([name]) => name === g)) groups.push([g, []]);
+  }
+  const used = new Set(groups.flatMap(([, items]) => items).flatMap(identity));
+  const rows = groups.map(([genre, items]) => {
+    const rail = cards('rail', items, reason);
+    rail.dataset.genre = genre;
+    return { genre, items, rail, row: h('div', { hidden: !items.length }, h('h2', {}, genre), rail) };
+  });
+  box.replaceChildren(...rows.map((r) => r.row));
+  const scrollBack = () => { for (const { rail, genre } of rows) rail.scrollLeft = scrolled[genre] || 0; };
+  if (!done) return scrollBack();
+  const fill = ({ genre, items, rail, row }, list) => {
+    const fits = isNew();
+    const extra = list.filter((i) => fits(i) && !identity(i).some((id) => used.has(id))).slice(0, 10 - items.length);
+    for (const i of extra) for (const id of identity(i)) used.add(id);
+    rail.append(...extra.map((i) => card(i, `Popular in ${genre}`)));
+    row.hidden = !rail.children.length;
+  };
+  const thin = rows.filter((r) => r.items.length < 6);
+  const waiting = thin.filter((r) => !popular.has(`${kind}:${r.genre}`));
+  for (const r of thin) if (!waiting.includes(r)) fill(r, popular.get(`${kind}:${r.genre}`));
+  scrollBack();
+  (async () => {
+    for (const r of waiting) {
+      try {
+        const list = await popularIn(kind, r.genre);
+        if (turn !== drawing || !r.row.isConnected) return;
+        fill(r, list);
+      } catch { /* the row keeps what it has */ }
+    }
+    if (turn === drawing && box.isConnected && rows.every((r) => r.row.hidden)) box.append(h('p', { className: 'middle' }, 'Nothing to show right now. Check your connection, or undo a choice in My list under Not interested.'));
+  })();
 }
 
 /* ---------- Browse ---------- */
@@ -634,16 +695,13 @@ function showBrowse() {
     }
   };
 
-  // The pickers stay folded away until asked for, as in My list.
-  const filters = h('button', { className: 'btn', onclick: () => { state.browseOpen = !state.browseOpen; drawControls(); } });
-  const countFilters = () => {
-    const count = [state.genre, state.years, state.sort !== 'popular'].filter(Boolean).length;
-    filters.textContent = count ? `Filters (${count})` : 'Filters';
-    filters.setAttribute('aria-expanded', String(!!state.browseOpen));
-  };
+  // The pickers show once the search box is tapped, and stay while one is in use.
+  const inUse = () => state.genre || state.years || state.sort !== 'popular';
+  let open = inUse();
+  const fold = (on) => { if (open !== on) { open = on; drawControls(); } };
   const drawControls = () => {
     const select = (label, options, key) => {
-      const el = h('select', { 'aria-label': label, onchange: () => { state[key] = el.value; countFilters(); load(); } },
+      const el = h('select', { 'aria-label': label, onchange: () => { state[key] = el.value; load(); } },
         options.map(([value, text]) => h('option', { value, selected: value === state[key] }, text)));
       return el;
     };
@@ -657,7 +715,7 @@ function showBrowse() {
         const years = Array.from({ length: 10 }, (_, i) => decade + 9 - i).filter((y) => y <= last);
         groups.push(h('optgroup', { label: `${decade}s` }, option(`${decade}-${decade + 9}`, `All ${decade}s`), years.map((y) => option(String(y), String(y)))));
       }
-      const el = h('select', { 'aria-label': 'Release year', onchange: () => { state.years = el.value; countFilters(); load(); } },
+      const el = h('select', { 'aria-label': 'Release year', onchange: () => { state.years = el.value; load(); } },
         option('', 'Any year'), groups, older && option(older, `Before ${first}`));
       return el;
     };
@@ -665,23 +723,24 @@ function showBrowse() {
     if (!sorts.includes(state.sort)) state.sort = 'popular';
     const [first] = FIRST_YEAR[state.kind];
     if (state.years && Number(state.years.slice(0, 4)) < first) state.years = '';
-    const genres = genresFor(state.kind); // also drops a genre this format does not have
-    countFilters();
+    const genres = genresFor(state.kind);
+    if (!genres.includes(state.genre)) state.genre = '';
+    const formats =       chips(TABS, state.kind, (kind) => { state.kind = kind; drawControls(); load(); }, 'tabs', 'Format');
     controls.replaceChildren(
-      chips(TABS, state.kind, (kind) => { state.kind = kind; drawControls(); load(); }, 'tabs', 'Format'),
-      state.browseOpen && h('div', { className: 'row' },
+      open ? h('div', { className: 'row pickers' },
         select('Genre', [['', 'All genres'], ...genres.map((g) => [g, g])], 'genre'),
         yearSelect(),
-        sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')) || '');
+        sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')) : '', formats);
   };
 
   const box = h('input', {
-    type: 'search', placeholder: 'Search by title', 'aria-label': 'Search by title', value: state.q, enterKeyHint: 'search',
+    type: 'search', placeholder: 'Search by title', 'aria-label': 'Search by title', value: state.q, enterKeyHint: 'search', onfocus: () => fold(true),
     oninput: () => { state.q = box.value; clearTimeout(typing); typing = setTimeout(load, 500); },
     onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(typing); box.blur(); load(); } },
   });
   // One of two cats sits on the search box, picked anew each time Browse opens.
-  view.replaceChildren(h('div', { className: 'title perch' }, h('h1', {}, 'Browse'), playfulCat(openSurprise), filters), box, controls, results);
+  results.onpointerdown = () => { if (!inUse()) fold(false); };
+  view.replaceChildren(h('h1', { className: 'unseen' }, 'Browse'), h('div', { className: 'perch' }, playfulCat(openSurprise)), box, controls, results);
   drawControls();
   load();
 }
@@ -691,7 +750,6 @@ function genresFor(kind) {
   const list = kind === 'anime' || kind === 'manga'
     ? [...GENRES.filter((g) => !['Crime', 'Historical', 'War'].includes(g)), 'Mecha', 'Music', 'Slice of Life'].sort()
     : GENRES;
-  if (!list.includes(state.genre)) state.genre = '';
   return list;
 }
 
@@ -1405,10 +1463,10 @@ function refresh() {
   if (state.view === 'browse') view.querySelectorAll('.card').forEach((c) => c.paint());
   else if (state.view === 'list') showList();
   else if (state.view === 'stats') showStats();
+  else if (!state.forYou) showFormats();
   else {
-    const entries = [...library.values()];
     drawUpNext();
-    if (shown?.done && shown.ids === pickSources(entries).map((s) => s.id).join()) drawRails(shown.box, rank(entries, current(shown.results), followed()));
+    if (shown?.done && shown.ids === pickSources([...library.values()]).map((s) => s.id).join()) drawRails();
     else showNext(++drawing);
   }
 }
@@ -1425,7 +1483,10 @@ function go(name) {
 }
 $('nav').onclick = (e) => {
   const button = e.target.closest('[data-view]');
-  if (button) go(button.dataset.view);
+  if (!button) return;
+  // Tapping For you while there goes back to choosing a format.
+  if (button.dataset.view === 'next' && state.view === 'next') state.forYou = '';
+  go(button.dataset.view);
 };
 
 /* ---------- Settings and info ---------- */

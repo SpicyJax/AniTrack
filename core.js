@@ -129,7 +129,7 @@ export function blocker(library) {
 // Anything already logged or ruled out is left out.
 // `followed` holds the parts of series already started; those are suggested in
 // order under "Next in your sets" instead.
-export function rank(library, results, followed = []) {
+export function rank(library, results, followed = [], limit = 20) {
   const known = new Set([...library, ...followed].flatMap(identity));
   const taste = genreTaste(library);
   const blocked = blocker(library);
@@ -162,20 +162,31 @@ export function rank(library, results, followed = []) {
   const keep = genrePenalty(library);
   for (const p of picks) if (p.points > 0) p.points *= keep(p);
   picks.sort((a, b) => b.points - a.points);
-  return Object.fromEntries(Object.keys(KINDS).map((k) => [k, picks.filter((p) => p.kind === k).slice(0, 20)]));
+  return Object.fromEntries(Object.keys(KINDS).map((k) => [k, picks.filter((p) => p.kind === k).slice(0, limit)]));
 }
 
-// One random title. `from` is 'want', 'fresh' or '' for an even chance of each,
-// so a long Watch later list does not crowd out new suggestions.
-export function surprise({ want, fresh }, { from = '', kind = '', last } = {}, random = Math.random) {
-  const pools = [from !== 'fresh' && want, from !== 'want' && fresh]
-    .map((pool) => (pool || []).filter((i) => !kind || i.kind === kind))
-    .filter((pool) => pool.length);
-  const other = pools.map((pool) => pool.filter((i) => i.id !== last)).filter((pool) => pool.length);
-  const choices = other.length ? other : pools;
-  if (!choices.length) return null;
-  const pool = choices[Math.floor(random() * choices.length)];
-  return pool[Math.floor(random() * pool.length)];
+// One random title, not one of those just shown while there are others.
+export function surprise(pool, seen = [], random = Math.random) {
+  const other = pool.filter((i) => !seen.includes(i.id));
+  const from = other.length ? other : pool;
+  return from[Math.floor(random() * from.length)] || null;
+}
+
+// Splits ranked titles into rows by genre, biggest first: [[genre, items]]. Each
+// title sits in one row only, or the same few would lead every row.
+export function byGenre(items, rows = 8, size = 10) {
+  let left = [...items];
+  const groups = [];
+  while (left.length && groups.length < rows) {
+    const count = {};
+    for (const i of left) for (const g of i.genres) if (!groups.some(([name]) => name === g)) count[g] = (count[g] || 0) + 1;
+    const [genre] = Object.entries(count).sort((a, b) => b[1] - a[1])[0] || [];
+    if (!genre) break;
+    const row = left.filter((i) => i.genres.includes(genre)).slice(0, size);
+    groups.push([genre, row]);
+    left = left.filter((i) => !row.includes(i));
+  }
+  return groups;
 }
 
 // What one step of progress is called; movies and books have none.

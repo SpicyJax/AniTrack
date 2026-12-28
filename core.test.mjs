@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, completion, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, byGenre, stats, completion, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -120,13 +120,17 @@ test('a disliked series is no longer suggested', () => {
   assert.deepEqual(out.anime.map((p) => p.id), ['Boruto']);
 });
 
-test('surprise respects its filters and avoids repeating itself', () => {
-  const pools = { want: [item('W1'), item('W2')], fresh: [item('F', { kind: 'movie' })] };
-  assert.equal(surprise(pools, { from: 'fresh' }).id, 'F');
-  assert.equal(surprise(pools, { kind: 'movie' }).id, 'F');
-  for (const r of [0, 0.5, 0.99]) assert.equal(surprise(pools, { from: 'want', last: 'W1' }, () => r).id, 'W2');
-  assert.equal(surprise(pools, { from: 'fresh', last: 'F' }).id, 'F');
-  assert.equal(surprise(pools, { kind: 'book' }), null);
+test('surprise avoids what it just showed, unless nothing else is left', () => {
+  const pool = [item('A'), item('B'), item('C')];
+  for (const r of [0, 0.5, 0.99]) assert.equal(surprise(pool, ['A', 'C'], () => r).id, 'B');
+  assert.ok(surprise(pool, ['A', 'B', 'C']));
+  assert.equal(surprise([]), null);
+});
+
+test('rows by genre hold each title once', () => {
+  const list = [item('1', { genres: ['Action', 'Drama'] }), item('2', { genres: ['Action'] }), item('3', { genres: ['Drama', 'Action'] }), item('4', { genres: ['Drama'] }), item('5', { genres: [] })];
+  assert.deepEqual(byGenre(list).map(([g, l]) => [g, l.map((i) => i.id)]), [['Action', ['1', '2', '3']], ['Drama', ['4']]]);
+  assert.deepEqual(byGenre(list, 8, 2).map(([g, l]) => [g, l.map((i) => i.id)]), [['Action', ['1', '2']], ['Drama', ['3', '4']]]);
 });
 
 test('a set is finished once every part that is out is finished', () => {
