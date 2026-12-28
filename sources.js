@@ -89,21 +89,26 @@ async function browseAnilist({ kind, q, genre, sort, page }) {
 }
 
 async function similarAnilist(id) {
-  const recs = 'recommendations(perPage:15,sort:RATING_DESC){nodes{mediaRecommendation{' + MEDIA + '}}}';
+  const recs = 'recommendations(perPage:15,sort:RATING_DESC){nodes{rating mediaRecommendation{' + MEDIA + '}}}';
   const data = await anilist(
-    `query($id:Int){Media(id:$id){${recs} relations{edges{relationType(version:2) node{${MEDIA}
-      recommendations(perPage:10,sort:RATING_DESC){nodes{mediaRecommendation{${MEDIA}}}}}}}}}`,
+    `query($id:Int){Media(id:$id){title{romaji english} ${recs} relations{edges{relationType(version:2) node{${MEDIA}
+      recommendations(perPage:10,sort:RATING_DESC){nodes{rating mediaRecommendation{${MEDIA}}}}}}}}}`,
     { id },
   );
-  const { relations, recommendations } = data.Media;
+  const { relations } = data.Media;
   // The story's other forms and what comes next; not every spin-off.
   const close = relations.edges
     .filter((e) => ['ADAPTATION', 'SOURCE', 'SEQUEL', 'PREQUEL', 'PARENT'].includes(e.relationType))
     .map((e) => e.node);
-  const nodes = (r) => r.nodes.map((n) => n.mediaRecommendation);
-  return [...close, ...nodes(recommendations), ...close.flatMap((n) => nodes(n.recommendations))]
-    .filter(usable)
-    .map(fromAnilist);
+  // AniList members suggest these pairings and vote on them. `fans` keeps that.
+  const votedBy = (media) =>
+    media.recommendations.nodes
+      .filter((n) => usable(n.mediaRecommendation))
+      .map((n) => ({
+        ...fromAnilist(n.mediaRecommendation),
+        ...(n.rating > 0 && { fans: { of: media.title.english || media.title.romaji, votes: n.rating } }),
+      }));
+  return [...close.filter(usable).map(fromAnilist), ...votedBy(data.Media), ...close.flatMap(votedBy)];
 }
 
 // Turn Wikipedia article titles into AniList entries, in one request.

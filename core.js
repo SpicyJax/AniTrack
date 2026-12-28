@@ -107,6 +107,7 @@ export function rank(library, results) {
         picks.push(pick);
       }
       for (const id of ids) found.set(id, pick);
+      if (item.fans && !(pick.fans?.votes >= item.fans.votes)) pick.fans = item.fans;
       if (pick.because.includes(source.title)) continue;
       pick.because.push(source.title);
       const alike = item.genres.some((g) => source.genres.includes(g));

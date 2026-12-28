@@ -42,6 +42,8 @@ button { cursor: pointer; }
 .row select { flex: 1; min-width: 0; }
 .kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
 .kinds .chip { padding: 0 .25rem; }
+.switch { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
+.switch input { width: 1.35rem; height: 1.35rem; margin: 0; accent-color: var(--accent); }
 input[type=search] { width: 100%; font-size: 1rem; }
 
 /* Each cover carries its format's colour down the spine. */

@@ -40,6 +40,16 @@ test('logged titles are hidden and shared picks rise', () => {
   assert.deepEqual(out.anime[0].because, ['A', 'B']);
 });
 
+test('the strongest fan vote is kept when several titles lead to one pick', () => {
+  const lib = [entry('A', 9), entry('B', 8)];
+  const by = (of, votes) => item('X', { fans: { of, votes } });
+  const out = rank(lib, [
+    { source: lib[0], items: [by('A', 10)] },
+    { source: lib[1], items: [by('B', 400)] },
+  ]);
+  assert.deepEqual(out.anime[0].fans, { of: 'B', votes: 400 });
+});
+
 test('a finished movie steers movie picks more than a loved anime', () => {
   const lib = [entry('Anime', 9), entry('Film', null, { kind: 'movie' })];
   const out = rank(lib, [

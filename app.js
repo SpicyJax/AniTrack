@@ -65,12 +65,13 @@ async function drop(entry) {
 /* ---------- Recommendations ---------- */
 
 const TWO_WEEKS = 14 * 864e5;
+const FORMAT = 2; // raise when saved matches gain new fields, so old ones are fetched again
 async function similarTo(item) {
   const kept = await store.get('similar', item.id);
-  if (kept && Date.now() - kept.at < TWO_WEEKS) return kept.items;
+  if (kept?.v === FORMAT && Date.now() - kept.at < TWO_WEEKS) return kept.items;
   try {
     const { items, complete } = await similar(item);
-    if (complete) await store.put('similar', { id: item.id, at: Date.now(), items }).catch(() => {});
+    if (complete) await store.put('similar', { id: item.id, v: FORMAT, at: Date.now(), items }).catch(() => {});
     return items;
   } catch (error) {
     if (kept) return kept.items;
@@ -108,6 +109,7 @@ function card(item, meta = facts(item)) {
     toast(`Added ${item.title}`, 'Rate it', () => openDetail(item));
   };
   el.paint = paint;
+  el.finished = () => entryFor(item)?.status === 'done';
   paint();
   el.append(
     h('button', { className: 'open', onclick: () => openDetail(item) }, cover(item), h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)),
@@ -163,10 +165,15 @@ async function showNext(turn) {
   if (failure) rails.append(problem(failure, () => go('next')));
 }
 
+const votes = (n) => `${n.toLocaleString()} ${n === 1 ? 'vote' : 'votes'}`;
+const reason = (i) => i.fans
+  ? `${votes(i.fans.votes)} from fans of ${i.fans.of}`
+  : `Because of ${i.because.slice(0, 2).join(' and ')}`;
+
 function drawRails(box, picks) {
   box.replaceChildren(...Object.entries(picks).filter(([, items]) => items.length).flatMap(([kind, items]) => [
     h('h2', {}, KINDS[kind]),
-    cards('rail', items, (i) => `Because of ${i.because.slice(0, 2).join(' and ')}`),
+    cards('rail', items, reason),
   ]));
 }
 
@@ -178,20 +185,41 @@ const SORTS_FOR = { anime: ['popular', 'top', 'trending'], manga: ['popular', 't
 function showBrowse() {
   const results = h('div');
   const controls = h('div');
+  const hiddenNote = h('p', { className: 'soft', role: 'status' });
   let typing;
   let search = 0;
 
-  const load = async (page = 1) => {
+  // Runs when results load or the switch changes, not when a title is added,
+  // so a card stays put while you are still rating it.
+  const hideFinished = () => {
+    const hide = localStorage.getItem('show-finished') !== 'yes';
+    let hidden = 0;
+    for (const c of results.querySelectorAll('.card')) {
+      c.hidden = hide && c.finished();
+      if (c.hidden) hidden++;
+    }
+    hiddenNote.textContent = hidden ? `${hidden} finished ${hidden === 1 ? 'title' : 'titles'} hidden` : '';
+  };
+
+  // `skipped` counts pages in a row that were nearly all finished titles.
+  const load = async (page = 1, skipped = 0) => {
     const mine = ++search;
     const status = h('p', { className: 'soft', role: 'status' }, 'Loading…');
-    if (page === 1) results.replaceChildren(status);
+    if (page === 1) {
+      results.replaceChildren(status);
+      hiddenNote.textContent = '';
+    }
     else results.append(status);
     try {
       const { items, more } = await browse({ ...state, q: state.q.trim(), page });
       if (mine !== search) return;
       status.remove();
-      if (items.length) results.append(cards('grid', items));
+      const grid = cards('grid', items);
+      if (items.length) results.append(grid);
       else if (page === 1) results.append(h('p', {}, 'Nothing found. Check the spelling, or try another format or genre.'));
+      hideFinished();
+      const left = [...grid.children].filter((c) => !c.hidden).length;
+      if (more && left < items.length && left < 6 && skipped < 4) return load(page + 1, skipped + 1);
       if (more) {
         const next = h('button', { className: 'btn', onclick: () => { next.remove(); load(page + 1); } }, 'Show more');
         results.append(h('div', { className: 'row' }, next));
@@ -214,7 +242,12 @@ function showBrowse() {
       chips(KINDS, state.kind, (kind) => { state.kind = kind; drawControls(); load(); }, 'row kinds', 'Format'),
       h('div', { className: 'row' },
         select('Genre', [['', 'All genres'], ...genresFor(state.kind).map((g) => [g, g])], 'genre'),
-        sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')));
+        sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')),
+      h('label', { className: 'switch' },
+        h('input', {
+          type: 'checkbox', checked: localStorage.getItem('show-finished') !== 'yes',
+          onchange: (e) => { localStorage.setItem('show-finished', e.target.checked ? 'no' : 'yes'); hideFinished(); },
+        }), 'Hide titles I’ve finished'));
   };
 
   const box = h('input', {
@@ -222,7 +255,7 @@ function showBrowse() {
     oninput: () => { state.q = box.value; clearTimeout(typing); typing = setTimeout(load, 500); },
     onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(typing); box.blur(); load(); } },
   });
-  view.replaceChildren(h('h1', {}, 'Browse'), box, controls, results);
+  view.replaceChildren(h('h1', {}, 'Browse'), box, controls, hiddenNote, results);
   drawControls();
   load();
 }
@@ -289,6 +322,7 @@ async function restore(input) {
 
 /* ---------- One title ---------- */
 
+const KIND_NAME = { anime: 'Anime', manga: 'Manga', movie: 'Movie', book: 'Book' };
 let detailTurn = 0;
 function openDetail(item) {
   const turn = ++detailTurn;
@@ -318,9 +352,17 @@ function openDetail(item) {
       if (turn !== detailTurn) return;
       const source = { ...item, rating: 10 };
       const picks = rank([...library.values(), { ...item, status: 'done', rating: null, updated: 0 }], [{ source, items }]);
-      const rows = Object.entries(picks).filter(([, list]) => list.length);
-      more.replaceChildren(...(rows.length
-        ? rows.flatMap(([kind, list]) => [h('h2', {}, `Similar ${KINDS[kind].toLowerCase()}`), cards('rail', list.slice(0, 10), facts)])
+      const fanPicks = Object.values(picks).flat().filter((i) => i.fans).sort((a, b) => b.fans.votes - a.fans.votes);
+      const rows = Object.entries(picks).map(([kind, list]) => [kind, list.filter((i) => !i.fans)]).filter(([, list]) => list.length);
+      more.replaceChildren(...(fanPicks.length || rows.length
+        ? [
+          ...(fanPicks.length ? [
+            h('h2', {}, 'Fans also recommend'),
+            h('p', { className: 'soft' }, 'Suggested and voted on by AniList members.'),
+            cards('rail', fanPicks.slice(0, 20), (i) => `${KIND_NAME[i.kind]}, ${votes(i.fans.votes)}`),
+          ] : []),
+          ...rows.flatMap(([kind, list]) => [h('h2', {}, `Similar ${KINDS[kind].toLowerCase()}`), cards('rail', list.slice(0, 10), facts)]),
+        ]
         : [h('p', { className: 'soft' }, 'No similar titles found for this one.')]));
     } catch (error) {
       if (turn === detailTurn) more.replaceChildren(problem(error, showSimilar));
