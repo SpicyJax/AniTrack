@@ -53,12 +53,12 @@ svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-wi
 .title h1 { margin: 0; }
 /* The cat's paws rest on the search box right below. */
 .perch { position: relative; margin-top: -.5rem; }
-.cat { width: 10rem; margin: 0 auto -.13rem; }
+.cat { width: 10rem; margin: 0 .5rem -.13rem auto; }
 .pet { display: block; width: 100%; padding: 0; border: 0; background: none; -webkit-tap-highlight-color: transparent; }
 .pet svg { display: block; width: 100%; height: auto; stroke: none; stroke-width: 1; overflow: visible; /* a thin paper edge, so the ink stands out on a dark page */ filter: drop-shadow(0 0 .6px light-dark(transparent, #efe6d8)) drop-shadow(0 0 .6px light-dark(transparent, #efe6d8)); }
 /* A speech bubble beside the cat */
-.offer { position: absolute; z-index: 1; right: 0; bottom: 2.6rem; min-height: 3rem; padding: 0 1.1rem; border-radius: 1.5rem; white-space: nowrap; box-shadow: 0 .4rem 1.2rem rgb(0 0 0 / .4); animation: offer .35s cubic-bezier(.3, 1.8, .5, 1); }
-.offer::before { content: ''; position: absolute; bottom: -.3rem; left: 1.1rem; width: .9rem; height: .9rem; background: inherit; transform: rotate(45deg) skew(12deg, 12deg); }
+.offer { position: absolute; z-index: 1; right: 9.1rem; bottom: 2.6rem; min-height: 3rem; padding: 0 1.1rem; border-radius: 1.5rem; white-space: nowrap; box-shadow: 0 .4rem 1.2rem rgb(0 0 0 / .4); animation: offer .35s cubic-bezier(.3, 1.8, .5, 1); }
+.offer::before { content: ''; position: absolute; bottom: -.3rem; right: 1.1rem; width: .9rem; height: .9rem; background: inherit; transform: rotate(45deg) skew(12deg, 12deg); }
 @keyframes offer { from { scale: .5; opacity: 0; } }
 .tabs { display: flex; justify-content: space-between; gap: 1rem; overflow-x: auto; scrollbar-width: none; margin: 0 -1rem .75rem; padding: 0 1rem; border-bottom: 1px solid var(--line); }
 .tabs .chip { flex: none; min-height: 2.75rem; padding: 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--soft); font-size: .92rem; }

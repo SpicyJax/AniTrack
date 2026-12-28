@@ -781,7 +781,7 @@ function showBrowse() {
   };
 
   const box = h('input', {
-    type: 'search', placeholder: 'Search by title', 'aria-label': 'Search by title', value: state.q, enterKeyHint: 'search', onfocus: () => fold(true),
+    type: 'search', placeholder: 'Browse', 'aria-label': 'Browse, search by title', value: state.q, enterKeyHint: 'search', onfocus: () => fold(true),
     oninput: () => { state.q = box.value; clearTimeout(typing); typing = setTimeout(load, 500); },
     onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(typing); box.blur(); load(); } },
   });

@@ -158,7 +158,7 @@ const MOODS = {
   playful: {
     says: 'wants to play',
     face: (id) => `${eye(id, 66, .8, 1.1)}${ink([[79.2, 34.2], [84.5, 31.5], [89.2, 35]], 1.6)}${part('M72.6 44.8Q75 52 77.4 44.8Z', '#e8708a', '', .9)}${smile()}`,
-    extra: (id) => `<g class="cat-wave">${joined([[88.5, 57, 8.5], [98, 51, 7.5], [106.5, 42.5, 7]], .3, id === 'tabby' ? COATS.tabby.fur : COATS.ginger.mark, flat('M96 43.5L108 55.5L118 38L104 31Z', COATS[id].paw))}${ink([[106, 41], [107.3, 39.2]], .8)}${ink([[108.3, 42.8], [110, 41.5]], .8)}</g>
+    extra: (id) => `<g class="cat-wave">${joined([[84.5, 56, 8.5], [96, 52, 7.5], [106.5, 42.5, 7]], .3, COATS[id].fur, flat('M96 43.5L108 55.5L118 38L104 31Z', COATS[id].paw))}${ink([[106, 41], [107.3, 39.2]], .8)}${ink([[108.3, 42.8], [110, 41.5]], .8)}</g>
       <g class="cat-toss">${yarn(119, 28, 6.5)}</g>`,
   },
   sweet: { says: 'is being sweet', lift: 3.5, face: () => shut(true) + blush + smile(), extra: () => heart(112, 20, 1) + heart(38, 24, 2) + heart(122, 36, 3) },
@@ -176,13 +176,14 @@ const SEAT_COAT = {
   ginger: flat(blob([[46, 32], [67, 32], [65.5, 43, .8], [62, 52, 1], [61, 60, 1], [56, 68, 1], [44, 73]]), COATS.ginger.mark) + flat(blob([[86, 34], [104, 40], [104, 65], [96.5, 63, .9], [91, 55, 1], [87.5, 45, .8]]), COATS.ginger.mark) + ink([[55.5, 51], [61, 52.5]], 2.6, '#dc7c36', false) + ink([[52, 59.5], [58, 60.5]], 2.6, '#dc7c36', false),
 };
 function sitting(id, mood) {
+  const waves = mood === 'playful'; // the front paw on the right is up in the air, so not on the ground too
+  const leg = ink([[65.3, 51], [66.5, 62], [66.6, 72.5]], 1);
   return `<g class="cat-sit ${mood}">
     <g class="cat-tail">${tail(id, [[93, 73, 7], [104, 75, 7.5], [113, 70, 8], [116, 60, 7.5], [112, 50.5, 5.5]], [[[102, 69], [102.5, 81]], [[108, 67], [113, 78]], [[110, 62], [122, 66]], [[108.5, 54], [120.5, 54]]])}</g>
     ${part(SEAT, COATS[id].fur, SEAT_COAT[id] + shade('M58 40Q75 53 92 39L93 54Q84 64 87 78H102V32H48Z'))}
-    ${pair(ink([[56.5, 60.5], [62, 65], [63.2, 73]], 1.1) + ink([[65.3, 51], [66.5, 62], [66.6, 72.5]], 1))}
-    ${flat('M75 57Q76.5 67 76.8 77.5H73.2Q73.5 67 75 57Z', INK)}
+    ${pair(ink([[56.5, 60.5], [62, 65], [63.2, 73]], 1.1))}${waves ? leg + ink([[75.5, 55], [74.3, 64], [73.8, 73]], 1.1) : pair(leg) + flat('M75 57Q76.5 67 76.8 77.5H73.2Q73.5 67 75 57Z', INK)}
     ${ink([[71, 48], [72, 51.5]], .8)}${ink([[75.5, 49.5], [75.3, 53]], .8)}${ink([[79.5, 47.5], [78.5, 51]], .7)}
-    ${paw(id, 58.5, 75.8, 4.6, 2.5)}${paw(id, 91.5, 75.8, 4.6, 2.5)}${paw(id, 70)}${paw(id, 80)}
+    ${paw(id, 58.5, 75.8, 4.6, 2.5)}${paw(id, 91.5, 75.8, 4.6, 2.5)}${paw(id, 70)}${waves ? '' : paw(id, 80)}
     <g class="cat-face">${set(75, 43, .86, head(id, MOODS[mood].face(id), MOODS[mood].lift))}</g>${MOODS[mood].extra(id)}</g>`;
 }
 
