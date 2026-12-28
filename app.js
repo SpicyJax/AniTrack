@@ -613,7 +613,7 @@ function showFormats() {
   view.replaceChildren(h('h1', { className: 'middle' }, 'What are you in the mood for?'),
     h('div', { className: 'formats' }, Object.entries(KINDS).map(([kind, name]) => {
       const own = latest.filter((e) => e.kind === kind && e.status !== 'no');
-      const tile = h('button', { className: `format ${kind}`, onclick: () => { state.forYou = kind; scrollTo(0, 0); showNext(++drawing); } });
+      const tile = h('button', { className: `format ${kind}`, onclick: () => { leaveHome(); state.forYou = kind; scrollTo(0, 0); showNext(++drawing); } });
       const src = own.find((e) => e.cover)?.cover;
       if (src) {
         const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src });
@@ -1579,8 +1579,28 @@ $('nav').onclick = (e) => {
   if (!button) return;
   // Tapping For you while there goes back to choosing a format.
   if (button.dataset.view === 'next' && state.view === 'next') state.forYou = '';
+  if (button.dataset.view !== 'next' || state.forYou) leaveHome();
+  else if (history.state?.away) return history.back(); // popstate draws it
   go(button.dataset.view);
 };
+
+// Home is where a format is chosen. Everywhere else is one step away from it in the
+// browser's history, so the phone's back button returns there before it closes the app.
+history.scrollRestoration = 'manual';
+function leaveHome() {
+  if (!history.state?.away) history.pushState({ away: true }, '');
+}
+addEventListener('popstate', () => {
+  if (history.state?.away) return;
+  // Most phones close an open window themselves on back. For the rest, close it and stay on the page.
+  const open = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (open) {
+    open.close();
+    return history.forward();
+  }
+  state.forYou = '';
+  go('next');
+});
 
 /* ---------- Settings and info ---------- */
 
