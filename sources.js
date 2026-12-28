@@ -711,7 +711,7 @@ export const peopleBatch = (items) => {
   return items.filter((i) => from(i) === from(items[0])).slice(0, { anilist: 25, tvmaze: 1 }[items[0].id.split(':')[0]] || 40);
 };
 
-// Who Stats counts in each title, as a Map of id -> [{ name, image, url, roles: [{ id, name }] }]:
+// Who Stats counts in each title, as a Map of id -> [{ name, image, url, roles: [{ id, name, image }] }]:
 // voice actors for anime, actors for TV and movies, authors for manga and books.
 // `id` is there only for anime, where it tells another season from another show.
 export async function loadPeople(items) {
@@ -721,17 +721,17 @@ export async function loadPeople(items) {
   const person = 'name{full} image{medium} siteUrl';
   if (id.startsWith('anilist:')) {
     const wanted = kind === 'anime'
-      ? `characters(sort:[ROLE,RELEVANCE,ID],perPage:25){edges{node{id name{full}} voiceActors(language:JAPANESE){${person}}}}`
+      ? `characters(sort:[ROLE,RELEVANCE,ID],perPage:25){edges{node{id name{full} image{large}} voiceActors(language:JAPANESE){${person}}}}`
       : `staff(sort:[RELEVANCE,ID],perPage:12){edges{role node{${person}}}}`;
     const { Page } = await anilist(`query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id ${wanted}}}}`, { ids: numbers });
     return new Map(Page.media.map((m) => [`anilist:${m.id}`, kind === 'anime'
-      ? m.characters.edges.filter((e) => e.voiceActors?.length).map((e) => who(e.voiceActors[0], [{ id: e.node.id, name: e.node.name.full }]))
+      ? m.characters.edges.filter((e) => e.voiceActors?.length).map((e) => who(e.voiceActors[0], [{ id: e.node.id, name: e.node.name.full, image: pictured(e.node.image?.large) }]))
       // Not the assistants, editors and translators.
       : m.staff.edges.filter((e) => /^(original )?(story|art|story & art|creator)\s*(\(|$)/i.test(e.role)).map((e) => who(e.node))]));
   }
   if (id.startsWith('tvmaze:')) {
     const cast = await getJson(`${TVMAZE}/shows/${numbers[0]}/cast`);
-    return new Map([[id, cast.slice(0, 30).map((c) => ({ name: c.person.name, image: c.person.image?.medium || '', url: c.person.url, roles: c.character?.name ? [{ name: c.character.name }] : [] }))]]);
+    return new Map([[id, cast.slice(0, 30).map((c) => ({ name: c.person.name, image: c.person.image?.medium || '', url: c.person.url, roles: c.character?.name ? [{ name: c.character.name, image: pictured(c.character.image?.medium) }] : [] }))]]);
   }
   if (id.startsWith('openlibrary:')) {
     const keys = items.map((i) => `"/works/${i.id.split(':')[1]}"`).join(' OR ');
@@ -752,7 +752,11 @@ export async function loadPhotos(urls) {
   return new Map(pages.map((p) => [articleOf(p.title), p.thumbnail?.source || '']));
 }
 
-// What else someone from loadCast has done: [{ item, role }], best known first.
+// AniList and TVmaze have pictures of characters; AniList gives a grey stand-in when it has none.
+const pictured = (url) => (url && !/\/default\.\w+$/.test(url) ? url : '');
+
+// What else someone from loadCast has done: [{ item, role, image }], best known first.
+// `image` is the character's picture, where there is one.
 export async function loadRoles({ url }) {
   const id = url.match(/\/(?:staff|character|people)\/(\d+)/)?.[1];
   if (url.includes('/character/')) {
@@ -760,17 +764,17 @@ export async function loadRoles({ url }) {
     return data.Character.media.nodes.filter(usable).map((m) => ({ item: fromAnilist(m), role: '' }));
   }
   if (url.includes('/staff/')) {
-    const page = (n) => `p${n}:characterMedia(sort:POPULARITY_DESC,page:${n},perPage:25){edges{characters{id name{full}} node{${MEDIA}}}}`;
+    const page = (n) => `p${n}:characterMedia(sort:POPULARITY_DESC,page:${n},perPage:25){edges{characters{id name{full} image{large}} node{${MEDIA}}}}`;
     const { Staff } = await anilist(`query($id:Int){Staff(id:$id){${page(1)} ${page(2)}}}`, { id: Number(id) });
     return onePerCharacter([...Staff.p1.edges, ...Staff.p2.edges].filter((e) => usable(e.node)).flatMap((e) =>
-      e.characters.filter(Boolean).map((c) => ({ character: c.id, item: fromAnilist(e.node), role: c.name.full }))));
+      e.characters.filter(Boolean).map((c) => ({ character: c.id, item: fromAnilist(e.node), role: c.name.full, image: pictured(c.image?.large) }))));
   }
   if (url.includes('tvmaze.com')) {
     const credits = (await getJson(`${TVMAZE}/people/${id}/castcredits?embed[]=show&embed[]=character`))
       .filter((c) => !c.self && c._embedded?.show && !isAnime(c._embedded.show))
       .sort((a, b) => b._embedded.show.weight - a._embedded.show.weight);
     const shows = new Map(credits.reverse().map((c) => [c._embedded.show.id, c]));
-    return [...shows.values()].reverse().slice(0, 40).map((c) => ({ item: fromTvmaze(c._embedded.show), role: c._embedded.character?.name || '' }));
+    return [...shows.values()].reverse().slice(0, 40).map((c) => ({ item: fromTvmaze(c._embedded.show), role: c._embedded.character?.name || '', image: pictured(c._embedded.character?.image?.medium) }));
   }
   const who = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', origin: '*', redirects: '1', prop: 'pageprops', ppprop: 'wikibase_item', titles: decodeURIComponent(url.split('/wiki/')[1]) });
   const found = (await wikiJson(`https://en.wikipedia.org/w/api.php?${who}`)).query?.pages?.[0]?.pageprops?.wikibase_item;

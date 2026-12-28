@@ -183,7 +183,7 @@ test('recurring people: seasons of one story count once', () => {
   };
   const list = Object.keys(cast).map((id, i) => entry(id, 8, { year: 2010 + i }));
   const [first, second, ...rest] = recurring(list.reverse(), (e) => cast[e.id]);
-  assert.deepEqual([first.name, first.stories.map((e) => e.id), first.titles.length], ['Kaji', ['S1', 'Other'], 4]);
+  assert.deepEqual([first.name, first.stories.map((s) => [s.entry.id, s.seasons, s.roles.map((r) => r.id)]), first.titles.length], ['Kaji', [['S1', 3, [1, 2]], ['Other', 1, [3]]], 4]);
   assert.deepEqual([second.name, second.stories.length], ['Miyano', 2]);
   assert.deepEqual(rest, []);
   // Without character ids every title counts, and the spelling of initials does not matter.

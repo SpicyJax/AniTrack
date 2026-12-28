@@ -460,16 +460,23 @@ async function drawHero() {
 
 /* ---------- Shared pieces ---------- */
 
-function cover(item) {
+// `instead` is a picture to show in place of the title's own, which stands in if it won't load.
+function cover(item, instead) {
   const box = h('span', { className: `cover ${item.kind}` }, h('span', {}, item.title));
-  if (item.cover) {
-    const img = h('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', src: item.cover });
+  const src = instead || item.cover;
+  if (src) {
+    const img = h('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', src });
     // An empty box until the picture is here, then it fades in.
     if (!img.complete) {
       img.className = 'coming';
       img.onload = () => { img.className = ''; };
     }
-    img.onerror = () => img.remove();
+    img.onerror = () => {
+      if (instead && item.cover) {
+        instead = '';
+        img.src = item.cover;
+      } else img.remove();
+    };
     box.append(img);
   }
   return box;
@@ -520,10 +527,10 @@ document.addEventListener('scroll', ({ target }) => {
   popping = requestAnimationFrame(() => { popping = 0; popInView(target); });
 }, { capture: true, passive: true });
 
-function card(item, meta = facts(item)) {
+function card(item, meta = facts(item), picture) {
   const el = h('div', { className: 'card', role: 'listitem' });
   el.item = item;
-  const art = cover(item);
+  const art = cover(item, picture);
   const mark = h('span', { className: 'mark' });
   art.append(mark);
   el.paint = () => {
@@ -1214,7 +1221,8 @@ const CREWS = {
   actor: { kinds: ['tv', 'movie'], name: 'Actors', counted: 'Counts movies and TV shows you’ve finished or are watching.' },
   author: { kinds: ['manga', 'book'], name: 'Authors', counted: 'Counts manga and books you’ve finished or are reading.' },
 };
-const crews = new Map(); // item id -> { at, people }
+const PICTURED = 2; // saved people and roles from before this lack the characters' pictures
+const crews = new Map(); // item id -> { v, at, people }
 const faces = new Map(); // Wikipedia article -> photo, '' while it is not known
 const begun = (kinds) => [...library.values()].filter((e) => (e.status === 'done' || e.status === 'doing') && kinds.includes(e.kind));
 const storiesOf = (who, crew) => `${who.stories.length} ${crew === 'voice' ? 'anime' : 'titles'}`;
@@ -1233,15 +1241,15 @@ async function gatherPeople(onChange) {
     onChange();
     let failures = 0;
     const tried = new Set();
-    // What was looked up long ago still shows, and is refreshed: a running show gains people.
-    const due = (e) => !tried.has(e.id) && !(Date.now() - crews.get(e.id)?.at < TWO_WEEKS * 6);
+    // What was looked up long ago, or before characters had pictures, still shows and is refreshed.
+    const due = (e) => !tried.has(e.id) && !(crews.get(e.id)?.v === PICTURED && Date.now() - crews.get(e.id).at < TWO_WEEKS * 6);
     const first = (e) => (CREWS[state.crew].kinds.includes(e.kind) ? 0 : 1);
     for (let list; (list = all().filter(due).sort((a, b) => first(a) - first(b))).length && failures < 2;) {
       const batch = peopleBatch(list);
       for (const e of batch) tried.add(e.id);
       try {
         const found = await loadPeople(batch);
-        const records = batch.map((e) => ({ id: `people:${e.id}`, at: Date.now(), people: found.get(e.id) || [] }));
+        const records = batch.map((e) => ({ id: `people:${e.id}`, v: PICTURED, at: Date.now(), people: found.get(e.id) || [] }));
         batch.forEach((e, i) => crews.set(e.id, records[i]));
         await store.put('similar', ...records).catch(() => {});
         failures = 0;
@@ -1257,6 +1265,7 @@ async function gatherPeople(onChange) {
   }
 }
 
+const pictureOf = (roles) => roles.find((r) => r.image)?.image;
 let drawPeople = () => {};
 function peopleSection() {
   state.crew ||= Object.keys(CREWS).find((c) => begun(CREWS[c].kinds).length) || 'voice';
@@ -1283,7 +1292,7 @@ function peopleSection() {
       : !titles.length ? h('p', { className: 'soft' }, 'Nothing started here yet.')
       : !top.length ? h('p', { className: 'soft' }, 'No one is in more than one of your titles yet.') : '');
     // Lookups finish one after another. Rows are redrawn only when they change, so a tap is never lost.
-    const now = JSON.stringify([state.crew, all, looking, everyone.length, top.map((p) => [p.name, p.image, p.stories.map((e) => e.id)])]);
+    const now = JSON.stringify([state.crew, all, looking, everyone.length, top.map((p) => [p.name, p.image, p.stories.map((s) => [s.entry.id, s.seasons, pictureOf(s.roles)])])]);
     if (now === drawn) return;
     drawn = now;
     tabs.replaceChildren(chips(Object.fromEntries(Object.entries(CREWS).map(([id, c]) => [id, c.name])), state.crew, (id) => { state.crew = id; all = false; drawPeople(); }, 'row kinds', 'People'));
@@ -1310,22 +1319,26 @@ async function findFaces(people) {
 
 const emptyRow = () => h('li', { 'aria-hidden': 'true' }, h('span', { className: 'open glow' }, h('span', { className: 'photo' }), h('span', {}, blank(), blank('short'))));
 
+const bestFirst = (stories) => [...stories].sort((a, b) => (b.entry.rating ?? 0) - (a.entry.rating ?? 0));
+
 function crewRow(who, crew) {
-  const best = [...who.stories].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   return h('li', {}, h('button', { className: 'open', onclick: () => openRecurring(who, crew) },
     portrait(who),
-    h('span', {}, h('span', { className: 'name' }, who.name), h('span', { className: 'meta' }, best.slice(0, 4).map((e) => e.title).join(', ')))),
+    h('span', {}, h('span', { className: 'name' }, who.name), h('span', { className: 'meta' }, bestFirst(who.stories).slice(0, 4).map((s) => s.entry.title).join(', ')))),
     h('span', { className: 'count' }, storiesOf(who, crew)));
 }
 
 function openRecurring(who, crew) {
-  const parts = new Map(who.titles.map(({ entry, roles }) => [entry, [...new Set(roles.map((r) => r.name))].join(', ')]));
+  const played = ({ entry, roles, seasons }) => [
+    [...new Set(roles.map((r) => r.name))].join(', ') || [KIND_NAME[entry.kind], entry.year].filter(Boolean).join(', '),
+    seasons > 1 && `${seasons} seasons`,
+  ].filter(Boolean).join(' · ');
   const seasons = who.titles.length > who.stories.length ? `, ${who.titles.length} counting every season` : '';
   openSheet(
     h('h1', { id: 'sheet-title' }, who.name),
     h('p', { className: 'soft' }, `In ${storiesOf(who, crew)} on your list${seasons}`),
     who.url && h('p', {}, h('a', { href: who.url, target: '_blank', rel: 'noopener' }, `Read more on ${siteOf(who.url)}`)),
-    cards('grid', [...parts.keys()].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)), (e) => parts.get(e) || [KIND_NAME[e.kind], e.year].filter(Boolean).join(', ')));
+    h('div', { className: 'grid', role: 'list' }, bestFirst(who.stories).map((s) => card(s.entry, played(s), pictureOf(s.roles)))));
 }
 
 // Which release years the finished titles come from.
@@ -1431,9 +1444,9 @@ async function castFor(item) {
 async function rolesFor(who) {
   const id = `roles:${who.url}`;
   const kept = await store.get('similar', id);
-  if (kept && Date.now() - kept.at < TWO_WEEKS) return kept.roles;
+  if (kept?.v === PICTURED && Date.now() - kept.at < TWO_WEEKS) return kept.roles;
   const roles = await loadRoles(who);
-  await store.put('similar', { id, at: Date.now(), roles }).catch(() => {});
+  await store.put('similar', { id, v: PICTURED, at: Date.now(), roles }).catch(() => {});
   return roles;
 }
 
@@ -1448,7 +1461,7 @@ function openPerson(who, from) {
       // The role they were opened from is already known, in any season of it.
       const roles = (await rolesFor(who)).filter((r) => r.item.id !== from.id && !(who.url.includes('/staff/') && r.role === who.role));
       body.replaceChildren(roles.length
-        ? h('div', { className: 'grid', role: 'list' }, roles.map((r) => card(r.item, r.role || facts(r.item))))
+        ? h('div', { className: 'grid', role: 'list' }, roles.map((r) => card(r.item, r.role || facts(r.item), r.image)))
         : h('p', { className: 'soft' }, 'Nothing else found.'));
     } catch (error) {
       body.replaceChildren(problem(error, show));

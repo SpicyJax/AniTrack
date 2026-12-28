@@ -275,13 +275,15 @@ export function authorsFrom(wikitext) {
 // Who turns up most across the titles: [{ name, image, url, titles, stories }].
 // `peopleIn` gives a title's people as [{ name, image, url, roles: [{ id, name }] }].
 // Someone voicing the same character again is in another season of the same story,
-// so `stories` holds one title for each story and `titles` holds them all.
+// so `titles` holds every one and `stories` groups them, each under its first title:
+// [{ entry, roles, seasons }].
 export function recurring(entries, peopleIn) {
   const found = new Map();
-  for (const entry of [...entries].sort((a, b) => (a.year || 9999) - (b.year || 9999))) {
+  const dated = (e) => e.released || String(e.year || 9999);
+  for (const entry of [...entries].sort((a, b) => dated(a).localeCompare(dated(b)))) {
     for (const { name, image, url, roles } of peopleIn(entry)) {
       const key = norm(name) || name; // the catalogs share no ids
-      if (!found.has(key)) found.set(key, { name, image, url, titles: [], stories: [], met: new Set() });
+      if (!found.has(key)) found.set(key, { name, image, url, titles: [], stories: [] });
       const who = found.get(key);
       who.image ||= image;
       who.url ||= url;
@@ -291,12 +293,14 @@ export function recurring(entries, peopleIn) {
   }
   for (const who of found.values()) {
     for (const { entry, roles } of who.titles) {
-      const ids = roles.map((r) => r.id).filter(Boolean);
-      if (!ids.some((id) => who.met.has(id))) who.stories.push(entry);
-      for (const id of ids) who.met.add(id);
+      const known = who.stories.find((s) => s.roles.some((r) => r.id && roles.some((x) => x.id === r.id)));
+      if (known) {
+        known.seasons++;
+        known.roles.push(...roles.filter((r) => !known.roles.some((x) => x.id === r.id)));
+      } else who.stories.push({ entry, roles: [...roles], seasons: 1 });
     }
   }
-  return [...found.values()].filter((w) => w.stories.length > 1).map(({ met, ...who }) => who)
+  return [...found.values()].filter((w) => w.stories.length > 1)
     .sort((a, b) => b.stories.length - a.stories.length || b.titles.length - a.titles.length || a.name.localeCompare(b.name));
 }
 
