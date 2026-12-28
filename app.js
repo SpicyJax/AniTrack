@@ -1,7 +1,7 @@
 import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, byGenre, genreTaste, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
 import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, loadVolumes, setsOf } from './sources.js';
 import * as store from './store.js';
-import { playfulCat } from './cats.js';
+import { playfulCat, gift } from './cats.js';
 import { dressedClawd } from './clawd.js';
 
 const $ = (id) => document.getElementById(id);
@@ -146,6 +146,7 @@ function isNew() {
 }
 
 let surprised = []; // shown lately, so they do not come straight back
+let lastKind;
 async function pickSurprise() {
   const entries = [...library.values()];
   for (const e of entries) await keptSets(e);
@@ -155,40 +156,60 @@ async function pickSurprise() {
     const found = await Promise.allSettled(pickSources(entries).slice(0, 3).map(async (source) => ({ source, items: await similarTo(source) })));
     results = found.filter((r) => r.status === 'fulfilled').map((r) => r.value);
   }
-  let pool = Object.values(rank(entries, current(results), mine())).flatMap((items) => items.slice(0, 12)).filter(isNew());
-  if (!pool.length) {
-    const kinds = Object.keys(KINDS);
-    pool = (await popularIn(kinds[Math.floor(Math.random() * kinds.length)], '')).filter(isNew());
+  const ranked = rank(entries, current(results), mine());
+  // Every format has the same chance, except that the last one shown waits its turn.
+  const kinds = Object.keys(KINDS).map((k) => [k === lastKind ? 1 : Math.random(), k]).sort(([a], [b]) => a - b);
+  let failure;
+  for (const [, kind] of kinds) {
+    try {
+      let pool = ranked[kind].slice(0, 12).filter(isNew());
+      if (pool.every((i) => surprised.includes(i.id))) pool = (await popularIn(kind, '')).filter(isNew());
+      for (let tries = 0; tries < 6 && pool.length; tries++) {
+        const item = surprise(pool, surprised);
+        surprised = [...surprised, item.id].slice(-15);
+        // The list may hold a part of its series that has not been looked up yet.
+        await setsFor(item).catch(() => {});
+        if (!(setOf(item)?.parts || []).some((p) => entryFor(p))) {
+          lastKind = kind;
+          return item;
+        }
+        pool = pool.filter((i) => i !== item);
+      }
+    } catch (error) {
+      failure = error; // try the next format
+    }
   }
-  for (let tries = 0; tries < 6 && pool.length; tries++) {
-    const item = surprise(pool, surprised);
-    surprised = [...surprised, item.id].slice(-15);
-    // The list may hold a part of its series that has not been looked up yet.
-    await setsFor(item).catch(() => {});
-    if (!(setOf(item)?.parts || []).some((p) => entryFor(p))) return item;
-    pool = pool.filter((i) => i !== item);
-  }
+  if (failure) throw failure;
   return null;
 }
 
-// One title on a card of its own.
+// A present that shakes while a title is found, then opens to show it.
 function openSurprise() {
   let turn = 0;
   const card = h('div', { className: 'wonder-card' });
   const box = h('dialog', { className: 'wonder', 'aria-label': 'Surprise me', onclick: (e) => { if (e.target === box) box.close(); }, onclose: () => { turn = -1; box.remove(); } },
     h('button', { className: 'round', 'aria-label': 'Close', onclick: () => box.close() }, '✕'), card);
   const again = (text) => h('button', { className: 'btn', onclick: deal }, text);
+  const pause = (ms) => new Promise((done) => setTimeout(done, calm.matches ? 0 : ms));
   async function deal() {
     const now = ++turn;
-    card.replaceChildren(h('div', { className: 'shuffle', role: 'status' }, h('i'), h('i'), h('i'), h('span', { className: 'unseen' }, 'Finding something for you')));
+    const present = h('div', { className: 'present', role: 'status' }, h('span', { className: 'unseen' }, 'Finding something for you'));
+    present.insertAdjacentHTML('beforeend', gift());
+    card.replaceChildren(present);
     try {
-      const item = await pickSurprise();
+      const [item] = await Promise.all([pickSurprise(), pause(900)]);
       if (turn !== now) return;
+      if (item) {
+        present.classList.add('opened');
+        await pause(450);
+        if (turn !== now) return;
+      }
       if (!item) return card.replaceChildren(h('p', {}, 'Nothing new to show right now.'), again('Try again'));
       const about = h('p', { className: 'about' }, item.synopsis || '');
       card.replaceChildren(h('div', { className: 'deal' }, cover(item),
+        h('p', { className: `kind ${item.kind}` }, KIND_NAME[item.kind]),
         h('h1', {}, item.title),
-        h('p', { className: 'soft' }, [KIND_NAME[item.kind], item.year, item.score && `★ ${item.score.toFixed(1)}`].filter(Boolean).join(', ')),
+        h('p', { className: 'soft' }, [item.year, item.score && `★ ${item.score.toFixed(1)}`].filter(Boolean).join(', ')),
         item.genres.length > 0 && h('p', { className: 'soft' }, item.genres.slice(0, 3).join(', ')), about,
         h('div', { className: 'row' }, h('button', { className: 'btn main', onclick: () => { box.close(); openDetail(item); } }, 'See details'), again('Another one'))));
       if (!item.synopsis) loadInfo(item).then((info) => { if (turn === now) about.textContent = info.synopsis || ''; }, () => {});

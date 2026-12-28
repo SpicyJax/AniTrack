@@ -56,9 +56,11 @@ svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-wi
 .cat { width: 7.5rem; margin: 0 .5rem -.1rem auto; }
 .pet { display: block; width: 100%; padding: 0; border: 0; background: none; -webkit-tap-highlight-color: transparent; }
 .pet svg { display: block; width: 100%; height: auto; stroke: none; stroke-width: 1; overflow: visible; /* a little faded, so the cat sits in the page; on a dark one a faint edge keeps the ink visible */ opacity: .85; filter: saturate(.7) drop-shadow(0 0 .6px light-dark(transparent, rgb(239 230 216 / .35))); }
-/* A speech bubble beside the cat */
-.offer { position: absolute; z-index: 1; right: 6.95rem; bottom: 1.35rem; min-height: 3rem; padding: 0 1.1rem; border-radius: 1.5rem; white-space: nowrap; box-shadow: 0 .4rem 1.2rem rgb(0 0 0 / .4); animation: offer .35s cubic-bezier(.3, 1.8, .5, 1); }
-.offer::before { content: ''; position: absolute; bottom: -.3rem; right: 1.1rem; width: .9rem; height: .9rem; background: inherit; transform: rotate(45deg) skew(12deg, 12deg); }
+/* A present beside the cat, resting on the search box */
+.offer { position: absolute; z-index: 1; right: 7.25rem; bottom: -.2rem; width: 3.5rem; height: 3.5rem; padding: 0; border: 0; background: none; transform-origin: 50% 100%; animation: offer .35s cubic-bezier(.3, 1.8, .5, 1), nudge 2.6s .8s ease-in-out infinite; -webkit-tap-highlight-color: transparent; }
+.offer[hidden] { display: none; }
+.offer svg, .present svg { display: block; width: 100%; height: 100%; stroke: none; overflow: visible; filter: drop-shadow(0 0 .6px light-dark(transparent, rgb(239 230 216 / .6))); }
+@keyframes nudge { 0%, 70%, 100% { transform: none; } 76%, 88% { transform: rotate(-6deg); } 82%, 94% { transform: rotate(6deg); } }
 @keyframes offer { from { scale: .5; opacity: 0; } }
 .tabs { display: flex; justify-content: space-between; gap: 1rem; overflow-x: auto; scrollbar-width: none; margin: 0 -1rem .75rem; padding: 0 1rem; border-bottom: 1px solid var(--line); }
 .tabs .chip { flex: none; min-height: 2.75rem; padding: 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--soft); font-size: .92rem; }
@@ -259,7 +261,7 @@ main:has(.scene) { --soft: light-dark(#434b52, #c3cbd2); } /* stays readable ove
 /* Surprise me: one card, dealt in the middle of the screen */
 .wonder { width: min(21rem, 90vw); margin: auto; padding: 1.25rem; border-radius: 1.75rem; text-align: center; overflow-x: hidden; animation: offer .4s cubic-bezier(.3, 1.6, .5, 1); }
 .wonder > .round { position: absolute; z-index: 1; top: .6rem; right: .6rem; }
-.wonder-card { display: grid; align-content: center; min-height: 27rem; }
+.wonder-card { display: grid; align-content: center; min-height: min(34rem, 78dvh); }
 .wonder .cover { width: 11.5rem; margin: .25rem auto 1rem; box-shadow: 0 .75rem 2rem rgb(0 0 0 / .5); }
 .wonder h1 { margin: 0; font-size: 1.4rem; overflow-wrap: anywhere; }
 .wonder p { margin: .3rem 0; }
@@ -267,12 +269,16 @@ main:has(.scene) { --soft: light-dark(#434b52, #c3cbd2); } /* stays readable ove
 .wonder .row { flex-wrap: nowrap; margin: 1rem 0 0; }
 .wonder .btn { flex: 1; min-height: 3rem; }
 .deal { min-width: 0; animation: deal .5s cubic-bezier(.3, 1.4, .5, 1); }
-@keyframes deal { from { transform: perspective(60rem) rotateY(80deg) scale(.85); opacity: 0; } }
-.shuffle { position: relative; width: 8rem; height: 12rem; margin: auto; }
-.shuffle i { position: absolute; inset: 0; border: 2px solid var(--panel); border-radius: .9rem; background: linear-gradient(135deg, var(--accent), var(--tv)); animation: shuffle .9s ease-in-out infinite alternate; }
-.shuffle i:nth-child(2) { animation-name: shuffle-2; } .shuffle i:nth-child(3) { animation: none; }
-@keyframes shuffle { to { transform: rotate(-14deg) translateX(-1.6rem); } }
-@keyframes shuffle-2 { to { transform: rotate(14deg) translateX(1.6rem); } }
+@keyframes deal { from { transform: translateY(5rem) scale(.3); opacity: 0; } }
+.present { width: 9rem; height: 9rem; margin: auto; transform-origin: 50% 100%; animation: shake .5s ease-in-out infinite alternate; }
+.present.opened { animation: none; }
+.gift-lid { transform-box: fill-box; transform-origin: 100% 100%; }
+.opened .gift-lid { animation: lid .45s ease-out forwards; }
+@keyframes shake { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
+@keyframes lid { to { transform: translate(12px, -26px) rotate(38deg); opacity: 0; } }
+/* The format, with a dot in its colour */
+.wonder .kind { font-weight: 600; font-size: .92rem; }
+.kind::before { content: ''; display: inline-block; width: .7rem; height: .7rem; margin-right: .4rem; border-radius: 50%; background: var(--spine); }
 
 /* For you starts with a choice of format */
 .middle { max-width: none; text-align: center; }
@@ -441,7 +447,7 @@ main .rail .card.popped { transform: scale(1.14); }
 .columns .score { border-top: 1px solid var(--line); color: var(--soft); padding-top: .25rem; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@media (prefers-reduced-motion: reduce) { #menu, .art img, .cat *, .clawd *, .wonder, .wonder *, .pickers, .glow { animation: none !important; } * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { #menu, .art img, .cat *, .clawd *, .wonder, .wonder *, .offer, .pickers, .glow { animation: none !important; } * { transition: none !important; } }
 
 #toast {
   position: fixed; left: 50%; bottom: calc(4.5rem + env(safe-area-inset-bottom)); transform: translateX(-50%);

@@ -189,7 +189,18 @@ function sitting(id, mood) {
 
 export { INK, COATS, curve, line, part, joined, limb, ink, shade, oval, tail, head, set, shut, lying, sitting }; // tools/build-icons.mjs draws the app icon with these
 
-// A tap makes it sit up in a random mood and offer Surprise me.
+// The present that holds a surprise, 64 by 64, in the app's own colours. style.css lifts the lid.
+export function gift() {
+  const paper = 'var(--accent)', ribbon = '#fbeed2';
+  const loop = part(line(curve([[32, 19], [25, 8], [15, 5], [12, 12], [19, 18], [32, 19]])) + 'Z', ribbon, shade('M32 19L20 11L12 13L19 19Z'), 1.6);
+  return `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    ${part('M10 30L54 30L52.5 59L11.5 59Z', paper, `${flat('M27 28H37V61H27Z', ribbon)}${shade('M8 28H56V35H8Z')}${shade('M44 28H56V61H42Z')}`, 1.6)}
+    <g class="gift-lid">${loop}<g transform="matrix(-1 0 0 1 64 0)">${loop}</g>
+      ${part('M6.5 19.5L57.5 19L58 31L6 31Z', paper, `${flat('M26.5 17H37.5V33H26.5Z', ribbon)}${shade('M46 17H60V33H45Z')}`, 1.6)}
+      ${part(oval(32, 18.5, 4.2, 3.6), ribbon, '', 1.6)}</g></g></svg>`;
+}
+
+// A tap makes it sit up in a random mood, with a present beside it: Surprise me.
 // Another tap, or a while alone, and it goes back to its ball.
 export function playfulCat(surpriseMe) {
   const id = Math.random() < .5 ? 'tabby' : 'ginger';
@@ -199,8 +210,9 @@ export function playfulCat(surpriseMe) {
   pet.className = 'pet';
   pet.setAttribute('aria-label', 'Pet the cat');
   const offer = document.createElement('button');
-  offer.className = 'btn main offer';
-  offer.textContent = 'Surprise me';
+  offer.className = 'offer';
+  offer.setAttribute('aria-label', 'Surprise me');
+  offer.innerHTML = gift();
   offer.hidden = true;
   const says = document.createElement('span');
   says.className = 'unseen';
