@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -136,6 +136,21 @@ test('a set is finished once every part that is out is finished', () => {
   assert.deepEqual(at({ 1: 'done', 2: 'done' }), { done: 2, total: 2, status: 'done' });
   assert.equal(at({ 1: 'want' }).status, 'want');
   assert.equal(at({ 1: 'doing' }).status, 'doing');
+});
+
+test('episodes can be ticked one by one, in any order', () => {
+  const show = { kind: 'tv', status: 'doing', progress: 2, total: 5 };
+  assert.deepEqual(markParts(show, [3], true), { progress: 3, seen: undefined });
+  const skipped = { ...show, ...markParts(show, [5], true) };
+  assert.deepEqual(skipped.seen, [1, 2, 5]);
+  assert.equal(nextUnseen(skipped), 3);
+  assert.equal(progressText(skipped), '3 of 5 episodes watched');
+  assert.deepEqual(markParts(skipped, [5], false), { progress: 2, seen: undefined });
+  assert.equal(markParts(show, [6], true).progress, 2);
+  assert.deepEqual([...watched({ ...show, status: 'done' })], [1, 2, 3, 4, 5]);
+  assert.deepEqual(markParts({ ...show, status: 'done' }, [1], false).seen, [2, 3, 4, 5]);
+  const entry = { id: 'a', title: 'A', kind: 'tv', status: 'doing', updated: 1, ...skipped };
+  assert.deepEqual(readBackup(writeBackup([entry]))[0].seen, [1, 2, 5]);
 });
 
 test('each character is one role, under the best known title', () => {

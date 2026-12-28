@@ -285,13 +285,14 @@ const wideImage = (images) => (images || [])
   .map((i) => i.resolutions.original)
   .sort((a, b) => a.width - b.width)[0]?.url || '';
 
+const aired = (e) => e.airstamp && Date.parse(e.airstamp) <= Date.now();
 async function tvInfo(item) {
   const path = item.id.startsWith('tvmaze:')
     ? `/shows/${item.id.split(':')[1]}?embed[]=episodes&embed[]=images`
     : `/singlesearch/shows?${new URLSearchParams({ q: item.title, embed: 'episodes' })}`;
   const s = await getJson(TVMAZE + path);
   if (norm(s.name) !== norm(item.title)) return {}; // the search settled for another show
-  const out = s._embedded.episodes.filter((e) => e.airstamp && Date.parse(e.airstamp) <= Date.now());
+  const out = s._embedded.episodes.filter(aired);
   const seasons = {};
   const years = {};
   for (const e of out) {
@@ -593,6 +594,38 @@ async function findSets(item) {
     }))
     // Closest set first: "Avengers" before the whole Marvel universe.
     .sort((a, b) => own.includes(norm(b.name)) - own.includes(norm(a.name)) || a.parts.length - b.parts.length);
+}
+
+/* ---------- Episode names ---------- */
+
+// Kitsu keeps each season's episodes apart. It pages by 20.
+async function kitsuNames(id, from, to) {
+  const kitsu = 'https://kitsu.io/api/edge';
+  const found = await getJson(`${kitsu}/mappings?${new URLSearchParams({ 'filter[externalSite]': 'anilist/anime', 'filter[externalId]': id, include: 'item' })}`);
+  const anime = found.included?.[0]?.id;
+  if (!anime) return [];
+  const offsets = [];
+  for (let at = from - 1; at < to; at += 20) offsets.push(at);
+  const pages = await Promise.all(offsets.map((at) => getJson(`${kitsu}/anime/${anime}/episodes?${new URLSearchParams({ sort: 'number', 'page[limit]': 20, 'page[offset]': at, 'fields[episodes]': 'number,canonicalTitle' })}`)));
+  return pages.flatMap((p) => p.data).map((e) => [e.attributes.number, e.attributes.canonicalTitle]);
+}
+
+// { number: name } for episodes `from` to `to`, counted from the start of the show.
+export async function loadEpisodes(item, from, to) {
+  const inside = ([n, name]) => n >= from && n <= to && name && !/^episode \d+$/i.test(name);
+  if (item.id.startsWith('tvmaze:')) {
+    const out = (await getJson(`${TVMAZE}/shows/${item.id.split(':')[1]}/episodes`)).filter(aired);
+    return Object.fromEntries(out.map((e, i) => [i + 1, e.name]).filter(inside));
+  }
+  if (item.kind !== 'anime') return {};
+  const id = item.id.split(':')[1];
+  const names = (await kitsuNames(id, from, to)).filter(inside);
+  if (names.length) return Object.fromEntries(names);
+  // AniList lists a whole show under each of its seasons, so its names are only
+  // safe when there are exactly as many as this season has.
+  const data = await anilist('query($id:Int){Media(id:$id){streamingEpisodes{title}}}', { id: Number(id) });
+  const listed = data.Media.streamingEpisodes.map((e) => e.title.match(/^Episode (\d+)\s*[-–:]\s*(.+)$/)).filter(Boolean).map((m) => [Number(m[1]), m[2]]);
+  return listed.length === item.total && Math.max(...listed.map(([n]) => n)) === item.total ? Object.fromEntries(listed.filter(inside)) : {};
 }
 
 /* ---------- Voice actors and cast ---------- */

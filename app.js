@@ -1,5 +1,5 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, setsOf } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, watched, markParts, nextUnseen, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, setsOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -278,13 +278,13 @@ const when = (p) => (p.upcoming ? `not out yet${p.year ? ` (${p.year})` : ''}` :
 
 function partRow(p, find, { step, here } = {}) {
   const entry = find(p);
-  const more = entry && [entry.status === 'doing' && progressText(entry), entry.rating && `rated ${entry.rating}`].filter(Boolean).join(', ');
+  const more = entry && [entry.status === 'doing' && progressText(entry), entry.rating && `★ ${entry.rating}/10`].filter(Boolean).join(', ');
   const label = entry?.status === 'no' ? h('span', { className: 'meta' }, STATUSES.no) : p.upcoming ? '' : tag(entry?.status || 'want');
   return h('li', { 'aria-current': String(!!here) },
     h('button', { className: 'open', disabled: !!here, onclick: () => openDetail(entry || p) },
       step ? h('span', { className: 'step' }, String(step)) : '', cover(p),
       h('span', {}, h('span', { className: 'name' }, p.title),
-        h('span', { className: 'meta' }, [p.format, when(p), p.extra && 'side story'].filter(Boolean).join(', ')),
+        h('span', { className: 'meta' }, [p.format, when(p), p.total > 1 && UNITS[p.kind] && `${p.total} ${UNITS[p.kind].toLowerCase()}s`, p.extra && 'side story'].filter(Boolean).join(', ')),
         h('span', { className: 'line' }, label, more && h('span', { className: 'meta' }, more)))));
 }
 
@@ -413,31 +413,62 @@ function cover(item) {
 const TABS = { ...KINDS, tv: 'TV' }; // short enough for a row of buttons
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
 
-// The title being looked at grows and stays that way until another takes over:
-// the one in the middle while scrolling, or the one under the finger or mouse.
-let popped;
+// Titles in view grow and stay that way until others take over. In a grid that is
+// the whole row in the middle, as there is no telling which column is being read.
+// In a sideways row it is one title: the first at the start, the last at the end.
+let popped = [];
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const mouse = matchMedia('(hover: hover)');
-function pop(el) {
-  if (!el || el === popped || calm.matches) return;
-  popped?.classList.remove('popped');
-  popped = el;
-  el.classList.add('popped');
+function pop(els) {
+  if (calm.matches) return;
+  for (const el of popped) if (!els.includes(el)) el.classList.remove('popped');
+  for (const el of els) el.classList.add('popped');
+  popped = els;
 }
-document.addEventListener('pointerover', (e) => pop(e.target.closest('.card')));
+document.addEventListener('pointerover', (e) => {
+  const el = e.pointerType === 'mouse' && mouse.matches && e.target.closest('.card');
+  if (el) pop([el]);
+});
+function popInView(target) {
+  const page = target === document;
+  const el = page ? document.documentElement : target;
+  const box = page ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : el.getBoundingClientRect();
+  let list = el.matches('.rail') && el;
+  let row;
+  if (!list) {
+    // Near the end of the page the line moves down, so the last rows get their turn.
+    const left = Math.min(1, (el.scrollHeight - el.clientHeight - el.scrollTop) / (box.height / 2));
+    const y = box.top + box.height * (0.5 + 0.35 * (1 - left));
+    // With an even number of columns the exact middle is a gap, so look just beside it too.
+    row = [0, 24].map((aside) => document.elementFromPoint(box.left + box.width / 2 - aside, y)?.closest('.card')).find(Boolean);
+    list = row?.parentElement;
+  }
+  if (!list) return;
+  const all = [...list.querySelectorAll('.card:not([hidden])')];
+  if (!list.matches('.rail')) return pop(all.filter((c) => c.offsetTop === row.offsetTop));
+  if (!all.length) return;
+  const r = list.getBoundingClientRect();
+  const x = r.left + 60 + (r.width - 120) * (list.scrollLeft / Math.max(1, list.scrollWidth - list.clientWidth));
+  const off = (c) => { const b = c.getBoundingClientRect(); return Math.abs(b.left + b.width / 2 - x); };
+  pop([all.reduce((a, b) => (off(b) < off(a) ? b : a))]);
+}
 let popping = 0;
 document.addEventListener('scroll', ({ target }) => {
   if (mouse.matches || popping) return;
-  popping = requestAnimationFrame(() => {
-    popping = 0;
-    const box = target === document ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : target.getBoundingClientRect();
-    // With an even number of columns the exact middle is a gap, so look just beside it too.
-    for (const aside of [0, 24]) {
-      const el = document.elementFromPoint(box.left + box.width / 2 - aside, box.top + box.height / 2)?.closest('.card');
-      if (el) return pop(el);
-    }
-  });
+  popping = requestAnimationFrame(() => { popping = 0; popInView(target); });
 }, { capture: true, passive: true });
+
+// The + on a poster asks first: one tap used to finish a whole season.
+function askStatus(item, done) {
+  const reading = item.kind === 'manga' || item.kind === 'book';
+  const ask = h('dialog', { className: 'ask', 'aria-label': `Add ${item.title}`, onclick: (e) => { if (e.target === ask) ask.close(); }, onclose: () => ask.remove() },
+    h('p', { className: 'name' }, item.title),
+    ...Object.entries({ done: 'Finished it', doing: reading ? 'Reading it now' : 'Watching it now', want: reading ? 'Want to read' : 'Want to watch' }).map(([status, text]) =>
+      h('button', { className: 'btn', onclick: async () => { ask.close(); if (await save(item, { status })) done(status); } }, text)),
+    h('button', { className: 'btn quiet', onclick: () => ask.close() }, 'Cancel'));
+  document.body.append(ask);
+  ask.showModal();
+}
 
 function card(item, meta = facts(item), canTurnDown = false) {
   const el = h('div', { className: 'card', role: 'listitem' });
@@ -449,15 +480,14 @@ function card(item, meta = facts(item), canTurnDown = false) {
     const entry = entryFor(item);
     mark.replaceChildren(tag(entry?.status));
     quick.classList.toggle('in', !!entry);
-    quick.textContent = !entry ? '+' : entry.status === 'done' ? entry.rating ?? '✓' : entry.status === 'no' ? '✕' : '…';
-    quick.setAttribute('aria-label', entry ? `Edit ${item.title}, ${STATUSES[entry.status]}${entry.rating ? `, rated ${entry.rating}` : ''}` : `Mark ${item.title} as finished`);
+    quick.classList.toggle('rated', entry?.status === 'done' && !!entry.rating);
+    quick.textContent = !entry ? '+' : entry.status === 'done' ? (entry.rating ? `${entry.rating}/10` : '✓') : entry.status === 'no' ? '✕' : '…';
+    quick.setAttribute('aria-label', entry ? `Edit ${item.title}, ${STATUSES[entry.status]}${entry.rating ? `, rated ${entry.rating}` : ''}` : `Add ${item.title}`);
   };
-  quick.onclick = async () => {
-    if (entryFor(item)) return openDetail(item);
-    if (!(await save(item, { status: 'done' }))) return;
+  quick.onclick = () => (entryFor(item) ? openDetail(item) : askStatus(item, (status) => {
     paint();
-    toast(`Added ${item.title}`, 'Rate it', () => openDetail(item));
-  };
+    toast(`Added ${item.title}`, status === 'done' ? 'Rate it' : 'Open', () => openDetail(item));
+  }));
   el.paint = paint;
   el.finished = () => entryFor(item)?.status === 'done';
   paint();
@@ -736,7 +766,7 @@ async function restore(input) {
 async function moveTo(entry, n) {
   const progress = clampProgress(entry, n);
   const finished = progress > 0 && progress === entry.total;
-  const saved = await save(entry, { progress, ...(finished && { status: 'done' }) });
+  const saved = await save(entry, { progress, seen: undefined, ...(finished && { status: 'done' }) });
   if (saved && finished) toast(`Finished ${entry.title}`, 'Rate it', () => openDetail(entry));
   return saved;
 }
@@ -750,6 +780,91 @@ async function keepInfo(item, info) {
   if (same) return;
   Object.assign(entry, info);
   await store.put('entries', entry);
+}
+
+// Ticks episodes or chapters on or off, one or many.
+async function tick(item, numbers, on) {
+  const entry = entryFor(item) || { ...item, status: 'want', progress: 0 };
+  const changes = markParts(entry, numbers, on);
+  const finished = changes.progress > 0 && changes.progress === entry.total;
+  const saved = await save(item, { ...changes, status: finished ? 'done' : 'doing' });
+  if (saved && finished && entry.status !== 'done') toast(`Finished ${entry.title}`, 'Rate it', () => openDetail(entry));
+  return saved;
+}
+
+async function namesFor(item, from, to) {
+  const id = `episodes:${item.id}:${from}`;
+  const kept = await store.get('similar', id);
+  if (kept?.to === to && Date.now() - kept.at < TWO_WEEKS) return kept.names;
+  const names = await loadEpisodes(item, from, to);
+  await store.put('similar', { id, to, at: Date.now(), names }).catch(() => {});
+  return names;
+}
+
+// Seasons of a show, or one list of episodes or chapters, each opening to tick them off.
+function episodeList(item, changed) {
+  const unit = UNITS[item.kind];
+  const word = unit.toLowerCase();
+  const past = item.kind === 'manga' ? 'read' : 'watched';
+  const total = item.total ?? item.out ?? 0;
+  const groups = [];
+  if (item.kind === 'tv') {
+    let from = 1;
+    item.seasons?.forEach((n, i) => { groups.push({ name: `Season ${i + 1}`, year: item.seasonYears?.[i], from, to: from + n - 1 }); from += n; });
+  } else if (total > 1) {
+    for (let from = 1; from <= total; from += 100) groups.push({ name: total > 100 ? `${unit}s ${from} to ${Math.min(total, from + 99)}` : `All ${word}s`, from, to: Math.min(total, from + 99) });
+  }
+  if (!groups.length) return null;
+  const painters = groups.map(({ name, year, from, to }) => {
+    const numbers = Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const meta = h('span', { className: 'meta' });
+    const all = h('button', { className: 'btn' });
+    const boxes = [];
+    const mark = async (list, on) => {
+      const saved = await tick(item, list, on);
+      changed();
+      return saved;
+    };
+    const fill = () => {
+      boxes.push(...numbers.map((n) => {
+        const title = h('span', { className: 'title' });
+        const box = h('input', { type: 'checkbox', onchange: async () => {
+          const on = box.checked;
+          const saved = await mark([n], on);
+          const first = saved && on && saved.status === 'doing' && nextUnseen(saved);
+          if (first && first < n) toast(`${unit} ${n - from + 1} ${past}`, 'Mark earlier ones too', () => mark(Array.from({ length: n - 1 }, (_, i) => i + 1), true));
+        } });
+        return { n, box, title, row: h('li', {}, h('label', {}, box, h('span', {}, `${item.kind === 'tv' ? n - from + 1 : n}`), title)) };
+      }));
+      for (const b of boxes) b.title.textContent = item.kind === 'manga' ? unit : '…';
+      el.append(all, h('ol', { className: 'episodes' }, boxes.map((b) => b.row)));
+      if (item.kind === 'manga') return;
+      const name = (names) => { for (const b of boxes) b.title.textContent = names[b.n] || unit; };
+      namesFor(item, from, to).then(name, () => { name({}); all.after(h('p', { className: 'soft' }, 'Could not load the names right now. You can still tick these off.')); });
+    };
+    const el = h('details', { ontoggle: () => { if (el.open && !boxes.length) { fill(); paint(); } } },
+      h('summary', {}, h('span', { className: 'name' }, name), meta));
+    const paint = () => {
+      const entry = entryFor(item);
+      const seen = entry ? watched(entry) : new Set();
+      const done = numbers.filter((n) => seen.has(n)).length;
+      meta.textContent = [year, `${numbers.length} ${word}${numbers.length === 1 ? '' : 's'}`, done === numbers.length ? `all ${past}` : `${done} ${past}`].filter(Boolean).join(', ');
+      for (const b of boxes) b.box.checked = seen.has(b.n);
+      const on = done < numbers.length;
+      all.textContent = on ? `Mark all as ${past}` : `Mark all as not ${past}`;
+      all.onclick = () => mark(numbers, on);
+    };
+    return { el, paint };
+  });
+  return { els: painters.map((p) => p.el), paint: () => painters.forEach((p) => p.paint()) };
+}
+
+// Ten stars; tapping the current one again clears it.
+function stars(rating, pick) {
+  return h('div', {},
+    h('div', { className: 'stars', role: 'group', 'aria-label': 'Rating out of 10' }, Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
+      h('button', { className: n <= (rating || 0) ? 'on' : '', 'aria-label': `${n} out of 10`, 'aria-pressed': String(n === rating), onclick: () => pick(n) }, n <= (rating || 0) ? '★' : '☆'))),
+    h('p', { className: 'result' }, rating ? h('b', {}, `${rating}/10`) : h('span', { className: 'soft' }, 'Tap a star to rate it')));
 }
 
 function track(entry) {
@@ -769,7 +884,7 @@ function showUnfinished() {
           h('span', {}, h('span', { className: 'name' }, e.title), h('span', { className: 'meta' }, progressText(e)), track(e))),
         UNITS[e.kind] && h('button', {
           className: 'btn', 'aria-label': `Add one ${UNITS[e.kind].toLowerCase()} to ${e.title}`,
-          onclick: async () => { await moveTo(e, (e.progress || 0) + 1); showStats(); },
+          onclick: async () => { await tick(e, [nextUnseen(e)], true); showStats(); },
         }, '+1'))))
       : h('p', { className: 'soft' }, 'Nothing in progress. Open a title and choose Watching or Reading to track it here.'),
   ];
@@ -1013,15 +1128,17 @@ function openDetail(item) {
     const reading = item.kind === 'manga' || item.kind === 'book';
     actions.replaceChildren(
       h('fieldset', {}, h('legend', {}, 'Status'),
-        chips({ done: 'Finished', doing: reading ? 'Reading' : 'Watching', want: reading ? 'Want to read' : 'Want to watch' }, entry?.status, (status) => update({ status }), 'row', 'Status')),
+        chips({ done: 'Finished', doing: reading ? 'Reading' : 'Watching', want: reading ? 'Want to read' : 'Want to watch' }, entry?.status, (status) =>
+          // Starting again after finishing: from the first episode, or one more would finish it again.
+          update({ status, ...(status === 'doing' && entry?.status === 'done' && entry.progress === entry.total && { progress: 0, seen: undefined }) }), 'row', 'Status')),
       entry?.status === 'doing' && UNITS[entry.kind] ? progressBox(entry) : '',
       h('fieldset', {}, h('legend', {}, 'Your rating'),
-        chips(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, String(i + 1)])), entry?.rating, (n) =>
-          update({ rating: entry?.rating === Number(n) ? null : Number(n), ...(entry && entry.status !== 'no' ? {} : { status: 'done' }) }), 'rate', 'Rating out of 10')),
+        stars(entry?.rating, (n) => update({ rating: entry?.rating === n ? null : n, ...(entry && entry.status !== 'no' ? {} : { status: 'done' }) }))),
       entry?.status === 'no' ? h('p', {}, `You turned this down: ${whyNot(entry).toLowerCase()}.`) : '',
       h('div', { className: 'row' },
         entry && h('button', { className: 'btn', onclick: async () => { await drop(entry); draw(); } }, entry.status === 'no' ? 'Allow suggestions again' : 'Remove from my list'),
         (!entry || entry.status === 'want') && h('button', { className: 'btn', onclick: () => askWhy(item) }, 'Not interested')));
+    drawEpisodes();
     drawSeries();
     if (entry?.status === 'done' && !more.hasChildNodes()) showSimilar();
   };
@@ -1032,14 +1149,13 @@ function openDetail(item) {
     const box = h('input', { type: 'number', inputMode: 'numeric', min: 0, value: at, 'aria-label': `${unit} you’re on`, onchange: () => move(Number(box.value)) });
     return h('fieldset', {}, h('legend', {}, 'Progress'),
       h('div', { className: 'progress' },
-        h('button', { className: 'btn', disabled: !at, 'aria-label': `Back one ${unit.toLowerCase()}`, onclick: () => move(at - 1) }, '−'),
+        h('button', { className: 'btn', disabled: !at, 'aria-label': `Back one ${unit.toLowerCase()}`, onclick: async () => { if (await tick(entry, [Math.max(...watched(entry))], false)) draw(); } }, '−'),
         box,
-        h('button', { className: 'btn', 'aria-label': `Forward one ${unit.toLowerCase()}`, onclick: () => move(at + 1) }, '+1')),
+        h('button', { className: 'btn', 'aria-label': `Forward one ${unit.toLowerCase()}`, onclick: async () => { if (await tick(entry, [nextUnseen(entry)], true)) draw(); } }, '+1')),
       h('p', { className: 'soft' }, progressText(entry)), track(entry));
   };
   let found = [];
   const drawSeries = () => {
-    if (item.kind === 'tv') drawSeasons();
     if (!found.length) return;
     const current = found.find((s) => s.id === chosen) || found[0];
     series.replaceChildren(...setView(found, current, item, async (id) => {
@@ -1049,23 +1165,23 @@ function openDetail(item) {
     }));
   };
   let chosen = entryFor(item)?.set;
-  const drawSeasons = () => {
-    if (!item.seasons?.length) return;
+  let episodes;
+  let shape;
+  const drawEpisodes = () => {
+    if (!UNITS[item.kind]) return;
+    // Built again only when the number of episodes changes, so open lists stay open.
+    const now = [item.total, item.out, item.seasons].join('|');
+    if (now !== shape) {
+      shape = now;
+      episodes = episodeList(item, () => draw());
+      seasons.replaceChildren(...(episodes ? [h('h2', {}, item.kind === 'tv' ? 'Seasons' : `${UNITS[item.kind]}s`), upNext, ...episodes.els] : []));
+    }
+    episodes?.paint();
     const entry = entryFor(item);
-    const out = item.seasons.reduce((a, b) => a + b, 0);
-    const seen = entry?.status === 'done' ? out : entry?.progress || 0;
-    const next = seen < out && seasonAt(item.seasons, seen + 1);
-    let start = 0;
-    seasons.replaceChildren(
-      ...(entry ? [h('h2', {}, 'Watch next'), h('p', {}, next ? `Season ${next.season}, episode ${next.episode}` : 'You’ve seen every episode out so far.')] : []),
-      h('h2', {}, 'Seasons'),
-      h('ol', { className: 'todo' }, item.seasons.map((count, i) => {
-        const done = Math.max(0, Math.min(count, seen - start));
-        start += count;
-        return h('li', {}, h('span', {}, h('span', { className: 'name' }, `Season ${i + 1}`),
-          h('span', { className: 'meta' }, [item.seasonYears?.[i], `${count} ${count === 1 ? 'episode' : 'episodes'}`, done === count ? 'finished' : done && `${done} watched`].filter(Boolean).join(', '))));
-      })));
+    const at = entry && item.kind === 'tv' && item.seasons?.length && entry.status !== 'no' && seasonAt(item.seasons, nextUnseen(entry));
+    upNext.textContent = at ? `Watch next: season ${at.season}, episode ${at.episode}` : '';
   };
+  const upNext = h('p');
   const showSeries = async () => {
     try {
       found = await setsFor(item);
@@ -1141,7 +1257,7 @@ function openDetail(item) {
         await keepInfo(item, info);
         if (turn !== detailTurn) return;
         drawFacts();
-        if (item.kind === 'tv') drawSeasons();
+        drawEpisodes();
         // Not while the trailer plays: redrawing would stop it.
         if (before !== [item.trailer, item.banner].join() && !top.querySelector('iframe')) drawTop();
         synopsis.textContent = item.synopsis || 'No description available.';
@@ -1248,6 +1364,7 @@ const CREDITS = [
   ['TVmaze', 'https://www.tvmaze.com', 'TV shows, under the CC BY-SA license'],
   ['Wikipedia', 'https://www.wikipedia.org', 'Movies and similar titles, under the CC BY-SA license'],
   ['Wikidata', 'https://www.wikidata.org', 'Which movies, books and shows belong together'],
+  ['Kitsu', 'https://kitsu.app', 'Anime episode names'],
   ['Open Library', 'https://openlibrary.org', 'Books'],
   ['YouTube', 'https://www.youtube.com', 'Plays the trailers'],
 ];

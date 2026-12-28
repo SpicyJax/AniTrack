@@ -188,10 +188,31 @@ export function clampProgress(entry, n) {
 }
 
 // "Episode 5 of 24", "Episode 12 (season 2, episode 5) of 62", "Chapter 40, 120 out so far"
+// The episodes or chapters behind someone. `seen` is only kept when they are out
+// of order; otherwise `progress` says it all: the first so many.
+const upTo = (n) => Array.from({ length: n }, (_, i) => i + 1);
+export function watched(entry) {
+  if (entry.status === 'done') return new Set(upTo(entry.total ?? entry.out ?? entry.progress ?? 0));
+  return new Set(entry.seen || upTo(entry.progress || 0));
+}
+export function markParts(entry, numbers, on) {
+  const set = watched(entry);
+  for (const n of numbers) on ? set.add(n) : set.delete(n);
+  const list = [...set].filter((n) => n >= 1 && n <= (entry.total ?? entry.out ?? Infinity)).sort((a, b) => a - b);
+  return { progress: list.length, seen: list.every((n, i) => n === i + 1) ? undefined : list };
+}
+export function nextUnseen(entry) {
+  const set = watched(entry);
+  let n = 1;
+  while (set.has(n)) n++;
+  return n;
+}
+
 export function progressText(entry) {
   const unit = UNITS[entry.kind];
   if (!unit) return 'In progress';
   const n = entry.progress || 0;
+  if (entry.seen) return `${[n, entry.total ?? entry.out].filter(Boolean).join(' of ')} ${unit.toLowerCase()}s ${entry.kind === 'manga' ? 'read' : 'watched'}`;
   const at = n && entry.seasons?.length > 1 && seasonAt(entry.seasons, n);
   const where = at ? ` (season ${at.season}, episode ${at.episode})` : '';
   const start = n ? `${unit} ${n}${where}` : 'Not started';
@@ -405,6 +426,7 @@ export function readBackup(json) {
       rating: Number.isInteger(e.rating) && e.rating >= 1 && e.rating <= 10 ? e.rating : null,
       updated: Number.isFinite(e.updated) ? e.updated : 0,
       progress: count(e.progress) ?? 0,
+      seen: Array.isArray(e.seen) ? [...new Set(e.seen.filter((n) => count(n)))].slice(0, 5000).sort((a, b) => a - b) : undefined,
       total: count(e.total),
       minutes: count(e.minutes) ?? undefined, // undefined: looked up again when opened
       each: count(e.each) ?? undefined,
