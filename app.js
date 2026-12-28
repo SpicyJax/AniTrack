@@ -1,5 +1,5 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, loadLengths, setsOf } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, loadLengths, loadCast, setsOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -264,22 +264,28 @@ function drawSets() {
   else if (state.view === 'list' && !detail.open && !sheet.open && document.activeElement?.tagName !== 'SELECT') showList();
 }
 
+const progressOf = (set, find) => setProgress(set.parts, (p) => find(p)?.status);
 const progressIn = (set, find) => {
-  const main = set.parts.filter((p) => !p.extra);
-  return `${main.filter((p) => find(p)?.status === 'done').length} of ${main.length} finished`;
+  const { done, total } = progressOf(set, find);
+  return `${done} of ${total} finished`;
 };
+
+// Shown on every title that is on the list. "Want to" means not started.
+const TAGS = { done: '✓ Finished', doing: '▶ In progress', want: '○ Not started' };
+const tag = (status) => (TAGS[status] ? h('span', { className: `tag ${status}` }, TAGS[status]) : '');
 
 const when = (p) => (p.upcoming ? `not out yet${p.year ? ` (${p.year})` : ''}` : p.year);
 
 function partRow(p, find, { step, here } = {}) {
   const entry = find(p);
-  const status = entry && (entry.status === 'doing' ? progressText(entry) : STATUSES[entry.status] + (entry.rating ? `, rated ${entry.rating}` : ''));
+  const more = entry && [entry.status === 'doing' && progressText(entry), entry.rating && `rated ${entry.rating}`].filter(Boolean).join(', ');
+  const label = entry?.status === 'no' ? h('span', { className: 'meta' }, STATUSES.no) : p.upcoming ? '' : tag(entry?.status || 'want');
   return h('li', { 'aria-current': String(!!here) },
     h('button', { className: 'open', disabled: !!here, onclick: () => openDetail(entry || p) },
       step ? h('span', { className: 'step' }, String(step)) : '', cover(p),
       h('span', {}, h('span', { className: 'name' }, p.title),
         h('span', { className: 'meta' }, [p.format, when(p), p.extra && 'side story'].filter(Boolean).join(', ')),
-        status && h('span', { className: 'meta' }, status))));
+        h('span', { className: 'line' }, label, more && h('span', { className: 'meta' }, more)))));
 }
 
 // Watch next plus the whole set. `item` is the title being viewed, if any.
@@ -323,11 +329,14 @@ function openSet(set) {
 }
 
 function setCard(set, find) {
-  const lead = set.parts.find((p) => find(p)) || set.parts[0];
+  const { done, total, status } = progressOf(set, find);
+  const face = cover(set.parts.find((p) => find(p)) || set.parts[0]);
+  face.append(tag(status));
   return h('div', { className: 'card', role: 'listitem' },
     h('button', { className: 'open', onclick: () => openSet(set) },
-      h('span', { className: 'stack' }, cover(lead)),
-      h('span', { className: 'name' }, set.name), h('span', { className: 'meta' }, progressIn(set, find))));
+      h('span', { className: 'stack' }, face),
+      h('span', { className: 'name' }, set.name), h('span', { className: 'meta' }, progressIn(set, find)),
+      h('span', { className: 'track' }, h('i', { style: `width:${total ? (done / total) * 100 : 0}%` }))));
 }
 
 // For you: the next part of every set that has been started.
@@ -404,11 +413,27 @@ function cover(item) {
 const TABS = { ...KINDS, tv: 'TV' }; // short enough for a row of buttons
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
 
+// Titles pop as they scroll into view. Only while scrolling: lists are also
+// redrawn as details arrive, and those should stay still.
+let scrolled = 0;
+addEventListener('scroll', () => { scrolled = Date.now(); }, { capture: true, passive: true });
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const popper = new IntersectionObserver((seen) => {
+  if (calm.matches || Date.now() - scrolled > 300) return;
+  for (const { isIntersecting, target } of seen) {
+    if (isIntersecting) target.animate({ transform: ['scale(.86)', 'scale(1.05)', 'scale(1)'] }, { duration: 380, easing: 'ease-out' });
+  }
+}, { threshold: 0.25 });
+
 function card(item, meta = facts(item), canTurnDown = false) {
   const el = h('div', { className: 'card', role: 'listitem' });
   const quick = h('button', { className: 'quick' });
+  const art = cover(item);
+  const mark = h('span', { className: 'mark' });
+  art.append(mark);
   const paint = () => {
     const entry = entryFor(item);
+    mark.replaceChildren(tag(entry?.status));
     quick.classList.toggle('in', !!entry);
     quick.textContent = !entry ? '+' : entry.status === 'done' ? entry.rating ?? '✓' : entry.status === 'no' ? '✕' : '…';
     quick.setAttribute('aria-label', entry ? `Edit ${item.title}, ${STATUSES[entry.status]}${entry.rating ? `, rated ${entry.rating}` : ''}` : `Mark ${item.title} as finished`);
@@ -422,8 +447,9 @@ function card(item, meta = facts(item), canTurnDown = false) {
   el.paint = paint;
   el.finished = () => entryFor(item)?.status === 'done';
   paint();
+  popper.observe(el);
   el.append(
-    h('button', { className: 'open', onclick: () => openDetail(item) }, cover(item), h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)),
+    h('button', { className: 'open', onclick: () => openDetail(item) }, art, h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)),
     canTurnDown ? h('button', { className: 'quick no', 'aria-label': `Not interested in ${item.title}`, onclick: () => askWhy(item) }, '✕') : '',
     quick,
   );
@@ -526,7 +552,6 @@ const SORTS_FOR = { anime: ['popular', 'top', 'trending'], manga: ['popular', 't
 function showBrowse() {
   const results = h('div');
   const controls = h('div');
-  const hiddenNote = h('p', { className: 'soft', role: 'status' });
   let typing;
   let search = 0;
 
@@ -534,22 +559,14 @@ function showBrowse() {
   // so a card stays put while you are still rating it.
   const hideFinished = () => {
     const hide = localStorage.getItem('show-finished') !== 'yes';
-    let hidden = 0;
-    for (const c of results.querySelectorAll('.card')) {
-      c.hidden = hide && c.finished();
-      if (c.hidden) hidden++;
-    }
-    hiddenNote.textContent = hidden ? `${hidden} finished ${hidden === 1 ? 'title' : 'titles'} hidden` : '';
+    for (const c of results.querySelectorAll('.card')) c.hidden = hide && c.finished();
   };
 
   // `skipped` counts pages in a row that were nearly all finished titles.
   const load = async (page = 1, skipped = 0) => {
     const mine = ++search;
     const status = h('p', { className: 'soft', role: 'status' }, 'Loading…');
-    if (page === 1) {
-      results.replaceChildren(status);
-      hiddenNote.textContent = '';
-    }
+    if (page === 1) results.replaceChildren(status);
     else results.append(status);
     try {
       const { items, more } = await browse({ ...state, q: state.q.trim(), page });
@@ -561,6 +578,7 @@ function showBrowse() {
       hideFinished();
       const left = [...grid.children].filter((c) => !c.hidden).length;
       if (more && left < items.length && left < 6 && skipped < 4) return load(page + 1, skipped + 1);
+      if (items.length && !results.querySelector('.card:not([hidden])')) results.append(h('p', { className: 'soft' }, 'You’ve finished everything here, so it’s hidden. You can change that in Settings.'));
       if (more) {
         const next = h('button', { className: 'btn', onclick: () => { next.remove(); load(page + 1); } }, 'Show more');
         results.append(h('div', { className: 'row' }, next));
@@ -608,7 +626,7 @@ function showBrowse() {
     oninput: () => { state.q = box.value; clearTimeout(typing); typing = setTimeout(load, 500); },
     onkeydown: (e) => { if (e.key === 'Enter') { clearTimeout(typing); box.blur(); load(); } },
   });
-  view.replaceChildren(h('h1', {}, 'Browse'), box, controls, hiddenNote, results);
+  view.replaceChildren(h('h1', {}, 'Browse'), box, controls, results);
   drawControls();
   load();
 }
@@ -702,7 +720,7 @@ async function restore(input) {
 /* ---------- Progress ---------- */
 
 // Moves an entry to episode or chapter `n`; reaching the final one finishes it.
-async function setProgress(entry, n) {
+async function moveTo(entry, n) {
   const progress = clampProgress(entry, n);
   const finished = progress > 0 && progress === entry.total;
   const saved = await save(entry, { progress, ...(finished && { status: 'done' }) });
@@ -738,7 +756,7 @@ function showUnfinished() {
           h('span', {}, h('span', { className: 'name' }, e.title), h('span', { className: 'meta' }, progressText(e)), track(e))),
         UNITS[e.kind] && h('button', {
           className: 'btn', 'aria-label': `Add one ${UNITS[e.kind].toLowerCase()} to ${e.title}`,
-          onclick: async () => { await setProgress(e, (e.progress || 0) + 1); showStats(); },
+          onclick: async () => { await moveTo(e, (e.progress || 0) + 1); showStats(); },
         }, '+1'))))
       : h('p', { className: 'soft' }, 'Nothing in progress. Open a title and choose Watching or Reading to track it here.'),
   ];
@@ -909,6 +927,27 @@ function trailer(item) {
 
 let detailTurn = 0;
 let redrawDetail = () => {};
+async function castFor(item) {
+  const id = `cast:${item.id}`;
+  const kept = await store.get('similar', id);
+  if (kept && Date.now() - kept.at < TWO_WEEKS) return kept.cast;
+  const cast = await loadCast(item);
+  await store.put('similar', { id, at: Date.now(), cast }).catch(() => {});
+  return cast;
+}
+
+function person({ name, role, image, url, face }) {
+  const photo = (src, className) => {
+    const img = h('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', className, src });
+    img.onerror = () => img.remove();
+    return img;
+  };
+  const initials = name.split(' ').map((w) => w[0]).slice(0, 2).join('');
+  return h('li', {}, h('a', { href: url, target: '_blank', rel: 'noopener' },
+    h('span', { className: 'photo' }, initials, image && photo(image, ''), face && photo(face, 'face')),
+    h('span', { className: 'name' }, name), role && h('span', { className: 'meta' }, role)));
+}
+
 function openDetail(item) {
   if (sheet.open) sheet.close();
   const turn = ++detailTurn;
@@ -917,6 +956,7 @@ function openDetail(item) {
   const series = h('div');
   const seasons = h('div');
   const synopsis = h('p', { className: 'synopsis' }, item.synopsis);
+  const cast = h('div');
 
   const update = async (changes) => {
     if (await save(item, changes)) draw();
@@ -940,7 +980,7 @@ function openDetail(item) {
   };
   const progressBox = (entry) => {
     const unit = UNITS[entry.kind];
-    const move = async (n) => { if (await setProgress(entry, n)) draw(); };
+    const move = async (n) => { if (await moveTo(entry, n)) draw(); };
     const at = entry.progress || 0;
     const box = h('input', { type: 'number', inputMode: 'numeric', min: 0, value: at, 'aria-label': `${unit} you’re on`, onchange: () => move(Number(box.value)) });
     return h('fieldset', {}, h('legend', {}, 'Progress'),
@@ -1029,12 +1069,21 @@ function openDetail(item) {
     top,
     actions, seasons, series, h('h2', {}, 'About'), synopsis,
     item.url && h('p', {}, h('a', { href: item.url, target: '_blank', rel: 'noopener' }, `Read more on ${{ anilist: 'AniList', tvmaze: 'TVmaze', wiki: 'Wikipedia', openlibrary: 'Open Library' }[item.id.split(':')[0]]}`)),
-    more);
+    cast, more);
   redrawDetail = draw;
+  const showCast = async () => {
+    try {
+      const { heading, people } = await castFor(item);
+      if (turn === detailTurn && people.length) cast.replaceChildren(h('h2', {}, heading), h('ul', { className: 'rail people' }, people.map(person)));
+    } catch (error) {
+      if (turn === detailTurn) cast.replaceChildren(h('h2', {}, 'Voice actors and cast'), problem(error, showCast));
+    }
+  };
   drawFacts();
   drawTop();
   draw();
   showSeries();
+  if (item.kind !== 'book') showCast();
   if (!entryFor(item)) more.append(h('button', { className: 'btn', onclick: showSimilar }, 'Find similar titles'));
   // Series lengths change while a show is running, so look again for anything in progress.
   if (!item.synopsis || item.kind === 'tv' || (item.id.startsWith('anilist:') && item.banner === undefined) || (item.kind === 'movie' && item.minutes === undefined) || (UNITS[item.kind] && (item.total === undefined || item.trailer === undefined || entryFor(item)?.status === 'doing'))) {
@@ -1123,16 +1172,23 @@ function applyTheme() {
 }
 
 function openSettings() {
-  const toggle = (text, checked, change) => h('label', { className: 'toggle' }, text,
+  const toggle = (text, checked, change, note) => h('label', { className: 'toggle' }, h('span', {}, text, note),
     h('input', { type: 'checkbox', role: 'switch', checked, onchange: (e) => change(e.target.checked) }));
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restore(file) });
+  const finished = [...library.values()].filter((e) => e.status === 'done').length;
+  const hiddenCount = h('span', { className: 'meta', role: 'status' });
+  const countHidden = () => {
+    hiddenCount.textContent = localStorage.getItem('show-finished') === 'yes' ? 'None hidden' : `${finished} finished ${finished === 1 ? 'title' : 'titles'} hidden`;
+  };
+  countHidden();
   openSheet(
     h('h1', { id: 'sheet-title' }, 'Settings'),
     toggle('Dark mode', isDark(), (on) => { localStorage.setItem('theme', on ? 'dark' : 'light'); applyTheme(); }),
     toggle('Hide titles I’ve finished in Browse', localStorage.getItem('show-finished') !== 'yes', (on) => {
       localStorage.setItem('show-finished', on ? 'no' : 'yes');
+      countHidden();
       if (state.view === 'browse') go('browse');
-    }),
+    }, hiddenCount),
     h('h2', {}, 'Backup'),
     h('p', { className: 'soft' }, 'Your list is saved on this device only. Keep a backup file somewhere else in case you lose or reset it.'),
     h('div', { className: 'row' },

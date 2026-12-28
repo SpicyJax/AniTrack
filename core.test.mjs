@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -127,6 +127,22 @@ test('surprise respects its filters and avoids repeating itself', () => {
   for (const r of [0, 0.5, 0.99]) assert.equal(surprise(pools, { from: 'want', last: 'W1' }, () => r).id, 'W2');
   assert.equal(surprise(pools, { from: 'fresh', last: 'F' }).id, 'F');
   assert.equal(surprise(pools, { kind: 'book' }), null);
+});
+
+test('a set is finished once every part that is out is finished', () => {
+  const parts = [item('1'), item('OVA', { extra: true }), item('2'), item('3', { upcoming: true })];
+  const at = (seen) => setProgress(parts, (p) => seen[p.id]);
+  assert.deepEqual(at({ 1: 'done' }), { done: 1, total: 2, status: 'doing' });
+  assert.deepEqual(at({ 1: 'done', 2: 'done' }), { done: 2, total: 2, status: 'done' });
+  assert.equal(at({ 1: 'want' }).status, 'want');
+  assert.equal(at({ 1: 'doing' }).status, 'doing');
+});
+
+test('film cast comes from the infobox', () => {
+  const box = '| starring = {{Plainlist|<!-- billing -->\n* [[Keanu Reeves]]\n* [[Jang Hye-jin (actress)|Jang Hye-jin]]\n}}\n| music = [[Don Davis]]';
+  assert.deepEqual(starsFrom(box), [{ page: 'Keanu Reeves', name: 'Keanu Reeves' }, { page: 'Jang Hye-jin (actress)', name: 'Jang Hye-jin' }]);
+  assert.deepEqual(starsFrom('| starring = [[A]], [[B]]\n| music = [[C]]').map((s) => s.name), ['A', 'B']);
+  assert.deepEqual(starsFrom('| music = [[C]]'), []);
 });
 
 test('my list filters', () => {

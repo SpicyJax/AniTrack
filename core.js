@@ -214,6 +214,22 @@ export function markExtras(parts) {
   return parts.map((p, i) => ({ ...p, extra: p.extra || (short(p) && i < lastSeason) }));
 }
 
+// How far along a whole set is. Side stories and parts not out yet do not count,
+// so a series still running can be finished for now.
+export function setProgress(parts, statusOf) {
+  const main = parts.filter((p) => !p.extra && !p.upcoming);
+  const done = main.filter((p) => statusOf(p) === 'done').length;
+  const begun = parts.some((p) => ['done', 'doing'].includes(statusOf(p)));
+  return { done, total: main.length, status: main.length && done === main.length ? 'done' : begun ? 'doing' : 'want' };
+}
+
+// The people linked under "starring" in a Wikipedia film infobox, in billing order.
+export function starsFrom(wikitext) {
+  const field = wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '')
+    .match(/\|\s*starring\s*=([^]*?)(?=\n\s*\|\s*\w+\s*=|\n\}\}|$)/i)?.[1] || '';
+  return [...field.matchAll(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g)].map(([, page, name]) => ({ page: page.trim(), name: (name || page).trim() }));
+}
+
 // Puts entries of one set together, in the order the set first appears.
 export function bundle(entries, setOf) {
   const groups = new Map();

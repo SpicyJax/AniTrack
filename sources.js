@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
 //   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
 // Wikipedia's "more like this" search links the kinds together.
-import { GENRES, genresFrom, runtimeFrom, pagesFrom, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
+import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -593,6 +593,37 @@ async function findSets(item) {
     }))
     // Closest set first: "Avengers" before the whole Marvel universe.
     .sort((a, b) => own.includes(norm(b.name)) - own.includes(norm(a.name)) || a.parts.length - b.parts.length);
+}
+
+/* ---------- Voice actors and cast ---------- */
+
+// { heading, people: [{ name, role, image, url, face }] }. `face` is the character
+// an actor voices. Books have no cast.
+export async function loadCast(item) {
+  if (item.id.startsWith('anilist:')) {
+    const person = 'name{full} image{medium} siteUrl';
+    const data = await anilist(`query($id:Int){Media(id:$id){characters(sort:[ROLE,RELEVANCE,ID],perPage:20){edges{role node{${person}} voiceActors(language:JAPANESE){${person}}}}}}`, { id: Number(item.id.split(':')[1]) });
+    const edges = data.Media.characters.edges;
+    const voiced = edges.filter((e) => e.voiceActors?.length);
+    const card = (p, role, face) => ({ name: p.name.full, role, image: p.image?.medium || '', url: p.siteUrl, face });
+    return voiced.length
+      ? { heading: 'Voice actors', people: voiced.map((e) => card(e.voiceActors[0], e.node.name.full, e.node.image?.medium)) }
+      : { heading: 'Characters', people: edges.map((e) => card(e.node, e.role === 'MAIN' ? 'Main' : 'Supporting')) };
+  }
+  if (item.id.startsWith('tvmaze:')) {
+    const cast = (await getJson(`${TVMAZE}/shows/${item.id.split(':')[1]}/cast`)).slice(0, 20);
+    return {
+      heading: cast.length && cast.every((c) => c.voice) ? 'Voice actors' : 'Cast',
+      people: cast.map((c) => ({ name: c.person.name, role: c.character.name, image: c.person.image?.medium || '', url: c.person.url })),
+    };
+  }
+  if (item.kind !== 'movie') return { heading: '', people: [] };
+  const stars = starsFrom(await infobox(item)).slice(0, 20);
+  const photos = new Map(stars.length ? (await articles(stars.map((s) => s.page))).map((p) => [p.title, p.thumbnail?.source]) : []);
+  return {
+    heading: 'Cast',
+    people: stars.map(({ page, name }) => ({ name, role: '', image: photos.get(page) || '', url: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.replace(/ /g, '_'))}` })),
+  };
 }
 
 /* ---------- Used by the app ---------- */
