@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, completion, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -330,4 +330,10 @@ test('chapters outside the known volumes still get a group', () => {
   assert.deepEqual(groups.map((g) => [g.name, g.from, g.to]), [['Chapters 1 to 2', 1, 2], ['Volume 1', 3, 5], ['Chapters 6 to 30', 6, 30], ['Chapters 31 to 40', 31, 40]]);
   assert.equal(partGroups([{ name: 'Volume 1', from: 1, to: 5 }], null, 'Chapter').length, 1);
   assert.equal(partGroups([], 12, 'Episode')[0].name, 'All episodes');
+});
+
+test('completion compares finished with unfinished titles per format', () => {
+  const e = (kind, status) => ({ kind, status });
+  assert.deepEqual(completion([e('anime', 'done'), e('anime', 'done'), e('anime', 'doing'), e('anime', 'want'), e('book', 'doing'), e('tv', 'want'), e('movie', 'no')]),
+    [{ kind: 'anime', done: 2, left: 1 }, { kind: 'book', done: 0, left: 1 }]);
 });

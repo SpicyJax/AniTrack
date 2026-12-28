@@ -1,7 +1,7 @@
 // Pure logic: no network, no DOM. Tested by core.test.mjs.
 
 export const KINDS = { anime: 'Anime', manga: 'Manga', tv: 'TV shows', movie: 'Movies', book: 'Books' };
-export const STATUSES = { done: 'Finished', doing: 'In progress', want: 'Want to', no: 'Not interested' };
+export const STATUSES = { done: 'Finished', doing: 'In progress', want: 'Watch later', no: 'Not interested' };
 // Why a title was turned down. `series` also hides related titles;
 // `genre` makes similar ones less likely.
 export const REASONS = ['genre', 'series', 'title'];
@@ -166,7 +166,7 @@ export function rank(library, results, followed = []) {
 }
 
 // One random title. `from` is 'want', 'fresh' or '' for an even chance of each,
-// so a long want list does not crowd out new suggestions.
+// so a long Watch later list does not crowd out new suggestions.
 export function surprise({ want, fresh }, { from = '', kind = '', last } = {}, random = Math.random) {
   const pools = [from !== 'fresh' && want, from !== 'want' && fresh]
     .map((pool) => (pool || []).filter((i) => !kind || i.kind === kind))
@@ -481,6 +481,14 @@ export function duration(minutes) {
 }
 
 const mean = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
+
+// Titles finished against titles started and left, per format that has either.
+export function completion(entries) {
+  return Object.keys(KINDS).map((kind) => {
+    const count = (status) => entries.filter((e) => e.kind === kind && e.status === status).length;
+    return { kind, done: count('done'), left: count('doing') };
+  }).filter((k) => k.done + k.left);
+}
 
 // Everything on the Stats page. Only finished titles count.
 export function stats(library) {

@@ -1,6 +1,6 @@
 // Lets the app open without a connection. Fresh files win whenever there is one.
 const CACHE = 'next-up-app';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'sources.js', 'store.js', 'tv.json', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'sources.js', 'store.js', 'cats.js', 'tv.json', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
