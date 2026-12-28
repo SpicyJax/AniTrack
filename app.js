@@ -415,7 +415,8 @@ async function drawHero() {
   const item = candidates.find((i) => i.id === featured?.id) || candidates[0];
   if (!item) {
     featured = null;
-    hero.replaceChildren(h('h1', {}, KINDS[state.forYou]));
+    if (!shown?.ids || shown.done) hero.replaceChildren(h('h1', {}, KINDS[state.forYou]));
+    else if (!hero.hasChildNodes()) hero.append(ghostHero());
     return;
   }
   const changed = featured?.id !== item.id;
@@ -442,11 +443,26 @@ function cover(item) {
   const box = h('span', { className: `cover ${item.kind}` }, h('span', {}, item.title));
   if (item.cover) {
     const img = h('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', src: item.cover });
+    // An empty box until the picture is here, then it fades in.
+    if (!img.complete) {
+      img.className = 'coming';
+      img.onload = () => { img.className = ''; };
+    }
     img.onerror = () => img.remove();
     box.append(img);
   }
   return box;
 }
+
+// Empty boxes in the shape of what is on its way. The words are for screen readers.
+const blank = (className = '') => h('span', { className: `blank ${className}` });
+const ghost = () => h('div', { className: 'ghost' }, h('div', { className: 'glow' }, h('span', { className: 'cover' }), blank(), blank('short')));
+const ghosts = (className, n) => h('div', { className, 'aria-hidden': 'true' }, Array.from({ length: n }, ghost));
+const ghostRow = () => h('div', { 'aria-hidden': 'true' }, h('h2', {}, blank('heading glow')), ghosts('rail', 6));
+const ghostHero = () => h('section', { className: 'hero', 'aria-hidden': 'true' }, h('div', { className: 'backdrop' }),
+  h('div', { className: 'hero-body glow' }, h('span', { className: 'cover' }), h('div', {}, blank('short'), blank('heading'), blank())),
+  h('div', { className: 'row glow' }, blank('button')));
+const waiting = (words, ...shapes) => h('div', { role: 'status' }, h('span', { className: 'unseen' }, words), ...shapes);
 
 const TABS = { ...KINDS, tv: 'TV' }; // short enough for a row of buttons
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
@@ -599,8 +615,8 @@ async function showNext(turn) {
   picks = {};
   upNext = h('div');
   scene = h('div', { className: 'scene' });
-  const status = h('p', { className: 'soft middle', role: 'status' }, sources.length ? 'Finding matches…' : 'Popular titles for now. Finish and rate a few, and this page will follow your taste.');
-  const rails = h('div');
+  const status = h('p', { className: `soft middle ${sources.length ? 'soon glow' : ''}`, role: 'status' }, sources.length ? 'Finding matches…' : 'Popular titles for now. Finish and rate a few, and this page will follow your taste.');
+  const rails = h('div', {}, ghostRow(), ghostRow(), ghostRow());
   const results = [];
   shown = { ids: sources.map((s) => s.id).join(), box: rails, results, done: false, turn };
   view.replaceChildren(
@@ -627,6 +643,7 @@ async function showNext(turn) {
   }
   shown.done = true;
   drawRails();
+  status.classList.remove('soon', 'glow');
   if (sources.length) status.textContent = `Based on ${results.length} ${results.length === 1 ? 'title' : 'titles'} you finished.`;
   if (failure) view.append(problem(failure, () => showNext(++drawing)));
   gatherSets();
@@ -670,26 +687,34 @@ function drawRails() {
   });
   box.replaceChildren(...rows.map((r) => r.row));
   const scrollBack = () => { for (const { rail, genre } of rows) rail.scrollLeft = scrolled[genre] || 0; };
-  if (!done) return scrollBack();
+  if (!done) {
+    for (let n = rows.filter((r) => r.items.length).length; n < 3; n++) box.append(ghostRow());
+    return scrollBack();
+  }
   const fill = ({ genre, items, rail, row }, list) => {
     const fits = isNew();
     const extra = list.filter((i) => fits(i) && !identity(i).some((id) => used.has(id))).slice(0, 10 - items.length);
     for (const i of extra) for (const id of identity(i)) used.add(id);
+    rail.querySelectorAll('.ghost').forEach((el) => el.remove());
     rail.append(...extra.map((i) => card(i, `Popular in ${genre}`)));
     row.hidden = !rail.children.length;
     follow();
   };
   const thin = rows.filter((r) => r.items.length < 6);
-  const waiting = thin.filter((r) => !popular.has(`${kind}:${r.genre}`));
-  for (const r of thin) if (!waiting.includes(r)) fill(r, popular.get(`${kind}:${r.genre}`));
+  const toFill = thin.filter((r) => !popular.has(`${kind}:${r.genre}`));
+  for (const r of thin) if (!toFill.includes(r)) fill(r, popular.get(`${kind}:${r.genre}`));
+  for (const { items, rail, row } of toFill) {
+    rail.append(...Array.from({ length: 6 - items.length }, ghost));
+    row.hidden = false;
+  }
   scrollBack();
   (async () => {
-    for (const r of waiting) {
+    for (const r of toFill) {
       try {
         const list = await popularIn(kind, r.genre);
         if (turn !== drawing || !r.row.isConnected) return;
         fill(r, list);
-      } catch { /* the row keeps what it has */ }
+      } catch { fill(r, []); /* the row keeps what it has */ }
     }
     if (turn === drawing && box.isConnected && rows.every((r) => r.row.hidden)) box.append(h('p', { className: 'middle' }, 'Nothing to show right now. Check your connection, or undo a choice in My list under Not interested.'));
   })();
@@ -718,7 +743,7 @@ function showBrowse() {
   // `skipped` counts pages in a row that were nearly all finished titles.
   const load = async (page = 1, skipped = 0) => {
     const mine = ++search;
-    const status = h('p', { className: 'soft', role: 'status' }, 'Loading…');
+    const status = waiting('Loading', ghosts('grid', 24));
     if (page === 1) results.replaceChildren(status);
     else results.append(status);
     try {
@@ -968,7 +993,7 @@ function episodeList(item, changed, volumes = []) {
         } });
         return { n, box, title, row: h('li', {}, h('label', {}, box, h('span', {}, `${item.kind === 'tv' ? n - from + 1 : n}`), title)) };
       }));
-      for (const b of boxes) b.title.textContent = item.kind === 'manga' ? names?.[b.n] || unit : '…';
+      for (const b of boxes) b.title.replaceChildren(item.kind === 'manga' ? names?.[b.n] || unit : blank('short'));
       el.append(about ? blurb(about) : '', all, h('ol', { className: 'episodes' }, boxes.map((b) => b.row)));
       if (item.kind === 'manga') return;
       const show = (parts) => {
@@ -1274,7 +1299,7 @@ function openPerson(who, from) {
   const body = h('div');
   const site = who.url.includes('anilist.co') ? 'AniList' : who.url.includes('tvmaze.com') ? 'TVmaze' : 'Wikipedia';
   const show = async () => {
-    body.replaceChildren(h('p', { className: 'soft', role: 'status' }, 'Loading…'));
+    body.replaceChildren(waiting('Loading', ghosts('grid', 8)));
     try {
       // The role they were opened from is already known, in any season of it.
       const roles = (await rolesFor(who)).filter((r) => r.item.id !== from.id && !(who.url.includes('/staff/') && r.role === who.role));
@@ -1370,7 +1395,7 @@ function openDetail(item) {
     if (now !== shape) {
       shape = now;
       if (item.kind === 'manga' && !volumes) {
-        seasons.replaceChildren(h('p', { className: 'soft', role: 'status' }, 'Looking for volumes and chapter names…'));
+        seasons.replaceChildren(waiting('Looking for volumes and chapter names', h('div', { className: 'glow' }, blank('heading'), blank('button'), blank('button'), blank('button'))));
         return;
       }
       episodes = episodeList(item, () => draw(), volumes);
@@ -1398,7 +1423,7 @@ function openDetail(item) {
     }
   };
   const showSimilar = async () => {
-    more.replaceChildren(h('p', { className: 'soft', role: 'status' }, 'Finding similar titles…'));
+    more.replaceChildren(waiting('Finding similar titles', ghostRow()));
     try {
       const items = await similarTo(item);
       if (turn !== detailTurn) return;
@@ -1466,7 +1491,7 @@ function openDetail(item) {
   if (!entryFor(item)) more.append(h('button', { className: 'btn', onclick: showSimilar }, 'Find similar titles'));
   // Series lengths change while a show is running, so look again for anything in progress.
   if (!item.synopsis || item.kind === 'tv' || (item.id.startsWith('anilist:') && item.banner === undefined) || (item.kind === 'movie' && item.minutes === undefined) || (UNITS[item.kind] && (item.total === undefined || item.trailer === undefined || entryFor(item)?.status === 'doing'))) {
-    if (!item.synopsis) synopsis.textContent = 'Loading…';
+    if (!item.synopsis) synopsis.replaceChildren(h('span', { className: 'unseen' }, 'Loading'), h('span', { className: 'glow' }, blank(), blank(), blank(), blank('short')));
     loadInfo(item).then(
       async (info) => {
         const before = [item.trailer, item.banner].join();
