@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, readBackup, writeBackup } from './core.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
 const entry = (id, rating, extra = {}) => ({ ...item(id), status: 'done', rating, updated: 1, ...extra });
@@ -63,6 +63,58 @@ test('genres rated low push a pick down', () => {
   const lib = [entry('A', 8), entry('H1', 1, { genres: ['Horror'] }), entry('H2', 1, { genres: ['Horror'] })];
   const out = rank(lib, [{ source: lib[0], items: [item('scary', { genres: ['Horror'] }), item('calm')] }]);
   assert.deepEqual(out.anime.map((p) => p.id), ['calm', 'scary']);
+});
+
+test('a disliked genre sinks weak matches, but a strong one can still win', () => {
+  const no = (id) => entry(id, null, { status: 'no', reason: 'genre', avoid: ['Horror'] });
+  const lib = [entry('A', 10), entry('B', 10), entry('C', 10)];
+  const scary = (id) => item(id, { genres: ['Horror'] });
+  const results = [
+    { source: lib[0], items: [scary('strong'), scary('weak'), item('plain')] },
+    { source: lib[1], items: [scary('strong')] },
+    { source: lib[2], items: [scary('strong')] },
+  ];
+  const order = (...noes) => rank([...lib, ...noes], results).anime.map((p) => p.id);
+  assert.deepEqual(order(), ['strong', 'weak', 'plain']);
+  assert.deepEqual(order(no('x')), ['strong', 'plain', 'weak']);
+  const score = (...noes) => rank([...lib, ...noes], results).anime.find((p) => p.id === 'strong').points;
+  assert.ok(score(no('x'), no('y')) < score(no('x')) && score(no('x')) < score());
+});
+
+test('a disliked series is no longer suggested', () => {
+  const no = (id, reason, avoid = []) => entry(id, null, { status: 'no', reason, avoid });
+  const lib = [entry('A', 9), no('Gore', 'genre', ['Horror']), no('Naruto: Shippuden', 'series'), no('Dune', 'title'), no('It', 'series')];
+  const blocked = blocker(lib);
+  assert.ok(!blocked(item('x', { genres: ['Drama', 'Horror'] })));
+  assert.ok(blocked(item('Gore', { id: 'other', kind: 'manga', genres: ['Mystery'] })));
+  assert.ok(blocked(item('Naruto')));
+  assert.ok(blocked(item('Naruto Season 2')));
+  assert.ok(blocked(item('y', { alt: 'NARUTO: The Last' })));
+  assert.ok(!blocked(item('Narutaru')));
+  assert.ok(!blocked(item('Dune Messiah')));
+  assert.ok(!blocked(item('It Ends with Us')));
+  const out = rank(lib, [{ source: lib[0], items: [item('Dune'), item('Boruto'), item('Naruto')] }]);
+  assert.deepEqual(out.anime.map((p) => p.id), ['Boruto']);
+});
+
+test('surprise respects its filters and avoids repeating itself', () => {
+  const pools = { want: [item('W1'), item('W2')], fresh: [item('F', { kind: 'movie' })] };
+  assert.equal(surprise(pools, { from: 'fresh' }).id, 'F');
+  assert.equal(surprise(pools, { kind: 'movie' }).id, 'F');
+  for (const r of [0, 0.5, 0.99]) assert.equal(surprise(pools, { from: 'want', last: 'W1' }, () => r).id, 'W2');
+  assert.equal(surprise(pools, { from: 'fresh', last: 'F' }).id, 'F');
+  assert.equal(surprise(pools, { kind: 'book' }), null);
+});
+
+test('stats count finished titles only', () => {
+  const s = stats([
+    entry('A', 8, { genres: ['Drama', 'Action'] }), entry('B', 6, { genres: ['Drama'] }),
+    entry('C', null, { genres: ['Drama'] }), entry('D', 1, { status: 'doing', genres: ['Horror'] }),
+  ]);
+  assert.deepEqual([s.finished, s.rated, s.average], [3, 2, 7]);
+  assert.deepEqual(s.genres, [{ name: 'Drama', count: 3, average: 7 }, { name: 'Action', count: 1, average: 8 }]);
+  assert.deepEqual(s.ratings, [0, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+  assert.equal(stats([]).average, null);
 });
 
 test('backups round-trip and bad data is rejected or cleaned', () => {

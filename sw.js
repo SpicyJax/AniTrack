@@ -10,7 +10,8 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then((res) => {
+    // no-cache: check with the server each time, or an update can take 10 minutes to show.
+    fetch(e.request, { cache: 'no-cache' }).then((res) => {
       if (res.ok) {
         const copy = res.clone();
         e.waitUntil(caches.open(CACHE).then((c) => c.put(e.request, copy)));

@@ -1,7 +1,10 @@
 // Pure logic: no network, no DOM. Tested by core.test.mjs.
 
 export const KINDS = { anime: 'Anime', manga: 'Manga', movie: 'Movies', book: 'Books' };
-export const STATUSES = { done: 'Finished', doing: 'In progress', want: 'Want to' };
+export const STATUSES = { done: 'Finished', doing: 'In progress', want: 'Want to', no: 'Not interested' };
+// Why a title was turned down. `series` also hides related titles;
+// `genre` makes similar ones less likely.
+export const REASONS = ['genre', 'series', 'title'];
 
 // One genre vocabulary shared by all four kinds, so taste carries across them.
 const GENRE_PATTERNS = {
@@ -82,13 +85,46 @@ export function genreTaste(library) {
   return Object.fromEntries(Object.entries(sums).map(([g, s]) => [g, s.total / (s.n + 2)]));
 }
 
+const words = (title) =>
+  baseTitle(title.replace(/\([^)]*\)/g, ''))
+    .normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+
+// How much of its score a title keeps, given the genres turned down so far. One
+// "no" to a genre leaves 70%, which moves it down the list but keeps strong matches; repeats count
+// for more, up to three.
+export function genrePenalty(library) {
+  const noes = {};
+  for (const e of library) {
+    if (e.status === 'no' && e.reason === 'genre') for (const g of e.avoid) noes[g] = (noes[g] || 0) + 1;
+  }
+  return (item) => item.genres.reduce((keep, g) => keep * 0.7 ** Math.min(noes[g] || 0, 3), 1);
+}
+
+// A test for titles ruled out by an earlier "not interested" answer.
+export function blocker(library) {
+  const no = library.filter((e) => e.status === 'no');
+  // "Show: Subtitle" and "Show Season 2" both count as the series "Show".
+  const series = no
+    .filter((e) => e.reason === 'series')
+    .flatMap((e) => [e.title, e.alt])
+    .map((t) => words((t || '').split(/:\s| [–-] /)[0]))
+    .filter(Boolean);
+  // Turning down an anime over its genre covers its manga and film as well.
+  const sameName = new Set(no.filter((e) => e.reason === 'genre').flatMap((e) => [e.title, e.alt]).map((t) => words(t || '')).filter(Boolean));
+  // A very short name such as "It" would match unrelated titles, so it must match in full.
+  const inSeries = (name) => sameName.has(name) || series.some((s) => name === s || (s.length > 3 && name.startsWith(`${s} `)));
+  return (item) => [item.title, item.alt].some((t) => t && inSeries(words(t)));
+}
+
 // results: [{ source: entry, items: [item, best first] }]
 // Returns { anime: [...], manga: [...], movie: [...], book: [...] } with
 // `because` (source titles) on each item. A finished movie says more about which
-// movie to watch than a finished anime does, so matches across kinds count less. Anything already logged is left out.
+// movie to watch than a finished anime does, so matches across kinds count less.
+// Anything already logged or ruled out is left out.
 export function rank(library, results) {
   const known = new Set(library.flatMap(identity));
   const taste = genreTaste(library);
+  const blocked = blocker(library);
   const found = new Map();
   const picks = [];
 
@@ -98,7 +134,7 @@ export function rank(library, results) {
     for (const item of items) {
       const i = (position[item.kind] = (position[item.kind] ?? -1) + 1);
       const ids = identity(item);
-      if (ids.some((id) => known.has(id))) continue;
+      if (ids.some((id) => known.has(id)) || blocked(item)) continue;
       let pick = ids.map((id) => found.get(id)).find(Boolean);
       if (!pick) {
         const liked = item.genres.map((g) => taste[g] ?? 0);
@@ -115,8 +151,44 @@ export function rank(library, results) {
     }
   }
 
+  const keep = genrePenalty(library);
+  for (const p of picks) if (p.points > 0) p.points *= keep(p);
   picks.sort((a, b) => b.points - a.points);
   return Object.fromEntries(Object.keys(KINDS).map((k) => [k, picks.filter((p) => p.kind === k).slice(0, 20)]));
+}
+
+// One random title. `from` is 'want', 'fresh' or '' for an even chance of each,
+// so a long want list does not crowd out new suggestions.
+export function surprise({ want, fresh }, { from = '', kind = '', last } = {}, random = Math.random) {
+  const pools = [from !== 'fresh' && want, from !== 'want' && fresh]
+    .map((pool) => (pool || []).filter((i) => !kind || i.kind === kind))
+    .filter((pool) => pool.length);
+  const other = pools.map((pool) => pool.filter((i) => i.id !== last)).filter((pool) => pool.length);
+  const choices = other.length ? other : pools;
+  if (!choices.length) return null;
+  const pool = choices[Math.floor(random() * choices.length)];
+  return pool[Math.floor(random() * pool.length)];
+}
+
+const mean = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
+
+// Everything on the Stats page. Only finished titles count.
+export function stats(library) {
+  const done = library.filter((e) => e.status === 'done');
+  const rated = (list) => list.map((e) => e.rating).filter((r) => r != null);
+  const genres = [...new Set(done.flatMap((e) => e.genres))]
+    .map((name) => {
+      const list = done.filter((e) => e.genres.includes(name));
+      return { name, count: list.length, average: mean(rated(list)) };
+    })
+    .sort((a, b) => b.count - a.count || (b.average ?? 0) - (a.average ?? 0) || a.name.localeCompare(b.name));
+  return {
+    finished: done.length,
+    rated: rated(done).length,
+    average: mean(rated(done)),
+    genres,
+    ratings: Array.from({ length: 10 }, (_, i) => rated(done).filter((r) => r === i + 1).length),
+  };
 }
 
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -151,6 +223,10 @@ export function readBackup(json) {
       status: e.status,
       rating: Number.isInteger(e.rating) && e.rating >= 1 && e.rating <= 10 ? e.rating : null,
       updated: Number.isFinite(e.updated) ? e.updated : 0,
+      ...(e.status === 'no' && {
+        reason: REASONS.includes(e.reason) ? e.reason : 'title',
+        avoid: Array.isArray(e.avoid) ? e.avoid.filter((g) => typeof g === 'string').slice(0, 30) : [],
+      }),
     }));
 }
 

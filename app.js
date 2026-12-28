@@ -1,10 +1,11 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, readBackup, writeBackup } from './core.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, surprise, stats, readBackup, writeBackup } from './core.js';
 import { browse, similar, loadSynopsis } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 const detail = $('detail');
+const sheet = $('sheet'); // small menus: reasons and Surprise me
 const library = new Map();
 const state = { view: 'next', kind: 'anime', q: '', genre: '', sort: 'popular', listKind: '', listStatus: 'done' };
 let drawing = 0; // rises on every screen change, so late results from an old screen are dropped
@@ -24,7 +25,7 @@ function toast(message, action, onAction) {
   clearTimeout(toastTimer);
   const clear = () => $('toast').replaceChildren();
   // An open dialog covers the page, so the message has to live inside it.
-  (detail.open ? detail : document.body).append($('toast'));
+  [sheet, detail, document.body].find((el) => el === document.body || el.open).append($('toast'));
   $('toast').replaceChildren(message, ...(action ? [h('button', { onclick: () => { clear(); onAction(); } }, action)] : []));
   toastTimer = setTimeout(clear, 6000);
 }
@@ -41,6 +42,10 @@ function entryFor(item) {
 async function save(item, changes) {
   const old = entryFor(item);
   const entry = { status: 'done', rating: null, ...(old || item), ...changes, updated: Date.now() };
+  if (entry.status !== 'no') {
+    delete entry.reason;
+    delete entry.avoid;
+  }
   try {
     await store.put('entries', entry);
   } catch {
@@ -60,6 +65,95 @@ async function drop(entry) {
     library.set(entry.id, entry);
     refresh();
   });
+}
+
+/* ---------- Not interested ---------- */
+
+const REASON_TEXT = { genre: (e) => `Less ${e.avoid.join(' and ')}`, series: () => 'Whole series', title: () => 'Only this title' };
+const whyNot = (entry) => (REASON_TEXT[entry.reason] || REASON_TEXT.title)(entry);
+
+async function turnDown(item, reason, avoid = []) {
+  const before = entryFor(item);
+  const entry = await save(item, { status: 'no', rating: null, reason, avoid });
+  sheet.close();
+  if (!entry) return;
+  redrawAll(); // the close event can arrive late
+  toast(`${item.title} won’t be suggested again.`, 'Undo', async () => {
+    await store.remove('entries', entry.id);
+    library.delete(entry.id);
+    if (before) {
+      await store.put('entries', before);
+      library.set(before.id, before);
+    }
+    redrawAll();
+  });
+}
+
+function askWhy(item) {
+  const reading = item.kind === 'manga' || item.kind === 'book';
+  const choice = (title, effect, onclick) => h('button', { className: 'choice', onclick }, h('b', {}, title), h('span', {}, effect));
+  openSheet(
+    h('h1', { id: 'sheet-title' }, `Why not ${item.title}?`),
+    h('p', { className: 'soft' }, 'Your answer changes what gets suggested.'),
+    choice(`I’ve already ${reading ? 'read' : 'watched'} it`, 'Adds it to Finished, so you can rate it', async () => {
+      const saved = await save(item, { status: 'done' });
+      sheet.close();
+      if (saved) toast(`Added ${item.title}`, 'Rate it', () => openDetail(item));
+    }),
+    item.genres.length > 0 && choice('I don’t like this genre', 'Lets you pick a genre to see less of', () => askGenre(item)),
+    choice('I’m not into this series', 'Also hides its sequels, seasons and spin-offs', () => turnDown(item, 'series')),
+    choice('Just not this one', 'Hides only this title', () => turnDown(item, 'title')));
+}
+
+function askGenre(item) {
+  const avoid = new Set();
+  const stop = h('button', { className: 'btn main', disabled: true, onclick: () => turnDown(item, 'genre', [...avoid]) }, 'Show me less');
+  openSheet(
+    h('h1', { id: 'sheet-title' }, 'Which genre don’t you like?'),
+    h('p', { className: 'soft' }, 'You’ll see less of it in every format. A strong match can still appear, and each time you choose the same genre it counts for more.'),
+    h('div', { className: 'row', role: 'group', 'aria-label': 'Genres' }, item.genres.map((g) => {
+      const chip = h('button', { className: 'chip', 'aria-pressed': 'false', onclick: () => {
+        if (!avoid.delete(g)) avoid.add(g);
+        chip.setAttribute('aria-pressed', String(avoid.has(g)));
+        stop.disabled = !avoid.size;
+      } }, g);
+      return chip;
+    })),
+    h('div', { className: 'row' }, stop, h('button', { className: 'btn', onclick: () => askWhy(item) }, 'Back')));
+}
+
+function openSheet(...content) {
+  sheet.replaceChildren(h('button', { className: 'btn close', onclick: () => sheet.close() }, 'Close'), ...content.filter(Boolean));
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+
+/* ---------- Surprise me ---------- */
+
+const luck = { from: '', kind: '', last: undefined };
+function openSurprise() {
+  const entries = [...library.values()];
+  const want = entries.filter((e) => e.status === 'want');
+  const picks = shown ? rank(entries, currentResults()) : {};
+  const fresh = Object.values(picks).flatMap((items) => items.slice(0, 8)); // only the stronger matches
+  const item = surprise({ want, fresh }, luck);
+  luck.last = item?.id;
+  const set = (key) => (value) => { luck[key] = value; openSurprise(); };
+  openSheet(
+    h('h1', { id: 'sheet-title' }, 'Surprise me'),
+    chips({ '': 'Either', want: 'My want list', fresh: 'New to me' }, luck.from, set('from'), 'row kinds', 'Pick from'),
+    chips({ '': 'All', ...KINDS }, luck.kind, set('kind'), 'row kinds', 'Format'),
+    item
+      ? h('div', { className: 'head' }, cover(item), h('div', {},
+        h('h2', {}, item.title),
+        h('p', { className: 'soft' }, [KIND_NAME[item.kind], item.year].filter(Boolean).join(', ')),
+        h('p', {}, item.status === 'want' ? 'From your want list' : reason(item))))
+      : h('p', {}, shown && !shown.done
+        ? 'Still finding matches. Wait a moment, then try again.'
+        : luck.from === 'want' ? 'Nothing here on your want list. Try New to me, or another format.' : 'Nothing to pick from here. Try another format.'),
+    h('div', { className: 'row' },
+      item && h('button', { className: 'btn main', onclick: () => { sheet.close(); openDetail(item); } }, 'See details'),
+      h('button', { className: 'btn', onclick: openSurprise }, item ? 'Pick another' : 'Try again')));
 }
 
 /* ---------- Recommendations ---------- */
@@ -93,13 +187,13 @@ function cover(item) {
 
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
 
-function card(item, meta = facts(item)) {
+function card(item, meta = facts(item), canTurnDown = false) {
   const el = h('div', { className: 'card', role: 'listitem' });
   const quick = h('button', { className: 'quick' });
   const paint = () => {
     const entry = entryFor(item);
     quick.classList.toggle('in', !!entry);
-    quick.textContent = !entry ? '+' : entry.status === 'done' ? entry.rating ?? '✓' : '…';
+    quick.textContent = !entry ? '+' : entry.status === 'done' ? entry.rating ?? '✓' : entry.status === 'no' ? '✕' : '…';
     quick.setAttribute('aria-label', entry ? `Edit ${item.title}, ${STATUSES[entry.status]}${entry.rating ? `, rated ${entry.rating}` : ''}` : `Mark ${item.title} as finished`);
   };
   quick.onclick = async () => {
@@ -113,12 +207,14 @@ function card(item, meta = facts(item)) {
   paint();
   el.append(
     h('button', { className: 'open', onclick: () => openDetail(item) }, cover(item), h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)),
+    canTurnDown ? h('button', { className: 'quick no', 'aria-label': `Not interested in ${item.title}`, onclick: () => askWhy(item) }, '✕') : '',
     quick,
   );
   return el;
 }
 
-const cards = (className, items, meta) => h('div', { className, role: 'list' }, items.map((i) => card(i, meta?.(i))));
+const cards = (className, items, meta, canTurnDown) =>
+  h('div', { className, role: 'list' }, items.map((i) => card(i, meta?.(i), canTurnDown)));
 
 function chips(options, current, pick, className = 'row', label) {
   return h('div', { className, role: 'group', 'aria-label': label },
@@ -132,10 +228,18 @@ function problem(error, retry) {
 
 /* ---------- For you ---------- */
 
+// What For you is showing, so a small change can re-rank it without starting over.
+let shown = null;
+const currentResults = () => shown.results.map((r) => ({ ...r, source: library.get(r.source.id) || r.source }));
+
 async function showNext(turn) {
   const entries = [...library.values()];
   const sources = pickSources(entries);
+  shown = null;
   view.replaceChildren(h('h1', {}, 'What’s next'));
+  if (sources.length || entries.some((e) => e.status === 'want')) {
+    view.append(h('div', { className: 'row' }, h('button', { className: 'btn main', onclick: openSurprise }, 'Surprise me')));
+  }
   if (!sources.length) {
     view.append(
       h('p', {}, entries.length
@@ -149,6 +253,7 @@ async function showNext(turn) {
   view.append(status, rails);
 
   const results = [];
+  shown = { ids: sources.map((s) => s.id).join(), box: rails, results, done: false };
   let failure;
   for (const source of sources) {
     try {
@@ -161,8 +266,9 @@ async function showNext(turn) {
     // Draw the first results at once, then the finished ranking.
     if (results.length === 1 || source === sources.at(-1)) drawRails(rails, rank([...library.values()], results));
   }
+  shown.done = true;
   status.textContent = `Based on ${results.length} ${results.length === 1 ? 'title' : 'titles'} you finished.`;
-  if (failure) rails.append(problem(failure, () => go('next')));
+  if (failure) view.append(problem(failure, () => go('next')));
 }
 
 const votes = (n) => `${n.toLocaleString()} ${n === 1 ? 'vote' : 'votes'}`;
@@ -171,10 +277,15 @@ const reason = (i) => i.fans
   : `Because of ${i.because.slice(0, 2).join(' and ')}`;
 
 function drawRails(box, picks) {
-  box.replaceChildren(...Object.entries(picks).filter(([, items]) => items.length).flatMap(([kind, items]) => [
-    h('h2', {}, KINDS[kind]),
-    cards('rail', items, reason),
-  ]));
+  const scrolled = Object.fromEntries([...box.querySelectorAll('.rail')].map((r) => [r.dataset.kind, r.scrollLeft]));
+  const rows = Object.entries(picks).filter(([, items]) => items.length);
+  box.replaceChildren(...rows.flatMap(([kind, items]) => {
+    const rail = cards('rail', items, reason, true);
+    rail.dataset.kind = kind;
+    return [h('h2', {}, KINDS[kind]), rail];
+  }));
+  if (!rows.length) box.append(h('p', {}, 'No suggestions left. Finish and rate more titles, or undo a choice in My list under Not interested.'));
+  for (const rail of box.querySelectorAll('.rail')) rail.scrollLeft = scrolled[rail.dataset.kind] || 0;
 }
 
 /* ---------- Browse ---------- */
@@ -278,9 +389,11 @@ function showList() {
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restore(file) });
   view.replaceChildren(
     h('h1', {}, 'My list'),
-    chips(STATUSES, state.listStatus, (s) => { state.listStatus = s; showList(); }, 'row kinds', 'Status'),
+    chips(STATUSES, state.listStatus, (s) => { state.listStatus = s; showList(); }, 'row pairs', 'Status'),
     chips({ '': 'All', ...KINDS }, state.listKind, (k) => { state.listKind = k; showList(); }, 'row kinds', 'Format'),
-    mine.length ? cards('grid', mine) : h('p', {}, 'Nothing here yet. Find a title in Browse and add it.'),
+    mine.length ? cards('grid', mine, state.listStatus === 'no' ? whyNot : undefined) : h('p', {}, state.listStatus === 'no'
+      ? 'Nothing here. Titles you turn down in For you are kept here, so you can change your mind.'
+      : 'Nothing here yet. Find a title in Browse and add it.'),
     h('h2', {}, 'Backup'),
     h('p', { className: 'soft' }, 'Your list is saved on this device only. Keep a backup file somewhere else in case you lose or reset it.'),
     h('div', { className: 'row' },
@@ -320,10 +433,48 @@ async function restore(input) {
   input.value = '';
 }
 
+/* ---------- Stats ---------- */
+
+function showStats() {
+  const s = stats([...library.values()]);
+  view.replaceChildren(h('h1', {}, 'Your stats'));
+  if (!s.finished) {
+    view.append(h('p', {}, 'Finish and rate a few titles, and your top genres and ratings will appear here.'),
+      h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
+    return;
+  }
+  const most = Math.max(...s.genres.map((g) => g.count));
+  const tallest = Math.max(...s.ratings);
+  view.append(
+    h('dl', { className: 'tiles' },
+      h('div', {}, h('dt', {}, 'Finished'), h('dd', {}, String(s.finished))),
+      h('div', {}, h('dt', {}, 'Average rating'), h('dd', {}, s.average == null ? '–' : s.average.toFixed(1)))),
+    h('h2', {}, 'Top genres'),
+    s.genres.length
+      ? h('table', { className: 'bars' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Genre'), h('th', { colSpan: 2, className: 'num' }, 'Finished'), h('th', { className: 'num' }, 'Your average'))),
+        h('tbody', {}, s.genres.slice(0, 8).map((g) => h('tr', {},
+          h('th', { scope: 'row' }, g.name),
+          h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(g.count / most) * 100}%` })),
+          h('td', { className: 'num' }, String(g.count)),
+          h('td', { className: 'num' }, g.average == null ? '–' : g.average.toFixed(1))))))
+      : h('p', {}, 'The titles you’ve finished don’t list any genres.'),
+    h('h2', {}, 'Your ratings'),
+    s.rated
+      ? h('ol', { className: 'columns' }, s.ratings.map((n, i) => h('li', {},
+        h('span', { className: 'unseen' }, `Rated ${i + 1}: `),
+        n ? h('span', {}, String(n)) : h('span', { className: 'unseen' }, '0'),
+        n ? h('i', { style: `height:${(n / tallest) * 75}%` }) : '',
+        h('span', { className: 'score', 'aria-hidden': 'true' }, String(i + 1)))))
+      : h('p', {}, 'You haven’t rated anything yet.'),
+    s.rated > 0 && s.rated < s.finished ? h('p', { className: 'soft' }, `${s.finished - s.rated} finished ${s.finished - s.rated === 1 ? 'title has' : 'titles have'} no rating yet.`) : '');
+}
+
 /* ---------- One title ---------- */
 
 const KIND_NAME = { anime: 'Anime', manga: 'Manga', movie: 'Movie', book: 'Book' };
 let detailTurn = 0;
+let redrawDetail = () => {};
 function openDetail(item) {
   const turn = ++detailTurn;
   const actions = h('div');
@@ -341,8 +492,11 @@ function openDetail(item) {
         chips({ done: 'Finished', doing: reading ? 'Reading' : 'Watching', want: reading ? 'Want to read' : 'Want to watch' }, entry?.status, (status) => update({ status }), 'row', 'Status')),
       h('fieldset', {}, h('legend', {}, 'Your rating'),
         chips(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, String(i + 1)])), entry?.rating, (n) =>
-          update({ rating: entry?.rating === Number(n) ? null : Number(n), ...(entry ? {} : { status: 'done' }) }), 'rate', 'Rating out of 10')),
-      entry ? h('button', { className: 'btn', onclick: async () => { await drop(entry); draw(); } }, 'Remove from my list') : '');
+          update({ rating: entry?.rating === Number(n) ? null : Number(n), ...(entry && entry.status !== 'no' ? {} : { status: 'done' }) }), 'rate', 'Rating out of 10')),
+      entry?.status === 'no' ? h('p', {}, `You turned this down: ${whyNot(entry).toLowerCase()}.`) : '',
+      h('div', { className: 'row' },
+        entry && h('button', { className: 'btn', onclick: async () => { await drop(entry); draw(); } }, entry.status === 'no' ? 'Allow suggestions again' : 'Remove from my list'),
+        (!entry || entry.status === 'want') && h('button', { className: 'btn', onclick: () => askWhy(item) }, 'Not interested')));
     if (entry?.status === 'done' && !more.hasChildNodes()) showSimilar();
   };
   const showSimilar = async () => {
@@ -380,6 +534,7 @@ function openDetail(item) {
     actions, h('h2', {}, 'About'), synopsis,
     item.url && h('p', {}, h('a', { href: item.url, target: '_blank', rel: 'noopener' }, `Read more on ${{ anilist: 'AniList', wiki: 'Wikipedia', openlibrary: 'Open Library' }[item.id.split(':')[0]]}`)),
     more);
+  redrawDetail = draw;
   draw();
   if (!entryFor(item)) more.append(h('button', { className: 'btn', onclick: showSimilar }, 'Find similar titles'));
   if (!item.synopsis) {
@@ -402,6 +557,11 @@ function openDetail(item) {
 }
 
 detail.addEventListener('click', (e) => { if (e.target === detail) detail.close(); });
+sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+sheet.addEventListener('close', () => {
+  (detail.open ? detail : document.body).append($('toast'));
+  redrawAll();
+});
 detail.addEventListener('close', () => {
   detailTurn++;
   document.body.append($('toast'));
@@ -411,10 +571,20 @@ detail.addEventListener('close', () => {
 /* ---------- Moving around ---------- */
 
 // After a change, update what is on screen without losing the scroll position in Browse.
+function redrawAll() {
+  if (detail.open) redrawDetail();
+  else refresh();
+}
+
 function refresh() {
   if (state.view === 'browse') view.querySelectorAll('.card').forEach((c) => c.paint());
   else if (state.view === 'list') showList();
-  else showNext(++drawing);
+  else if (state.view === 'stats') showStats();
+  else {
+    const entries = [...library.values()];
+    if (shown?.done && shown.ids === pickSources(entries).map((s) => s.id).join()) drawRails(shown.box, rank(entries, currentResults()));
+    else showNext(++drawing);
+  }
 }
 
 function go(name) {
@@ -425,7 +595,7 @@ function go(name) {
     else b.removeAttribute('aria-current');
   }
   scrollTo(0, 0);
-  ({ next: () => showNext(drawing), browse: showBrowse, list: showList })[name]();
+  ({ next: () => showNext(drawing), browse: showBrowse, list: showList, stats: showStats })[name]();
 }
 $('nav').onclick = (e) => { if (e.target.dataset.view) go(e.target.dataset.view); };
 

@@ -41,6 +41,7 @@ button { cursor: pointer; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; margin: .6rem 0; }
 .row select { flex: 1; min-width: 0; }
 .kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
+.pairs { display: grid; grid-template-columns: 1fr 1fr; }
 .kinds .chip { padding: 0 .25rem; }
 .switch { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
 .switch input { width: 1.35rem; height: 1.35rem; margin: 0; accent-color: var(--accent); }
@@ -67,6 +68,7 @@ input[type=search] { width: 100%; font-size: 1rem; }
   position: absolute; top: .3rem; right: .3rem; width: 2.75rem; height: 2.75rem; padding: 0;
   border: 0; border-radius: .5rem; background: rgb(20 24 28 / .82); color: #fff; font-size: 1.05rem; font-weight: 700;
 }
+.quick.no { right: auto; left: .55rem; }
 .quick.in { background: var(--accent); color: var(--on-accent); }
 
 nav {
@@ -84,7 +86,7 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 dialog .btn, dialog .chip { background: var(--bg); }
 dialog .btn.main { background: var(--accent); }
 dialog .chip[aria-pressed=true] { background: var(--ink); }
-.close { position: sticky; top: 0; z-index: 1; float: right; }
+.close { position: sticky; top: 0; z-index: 1; float: right; margin-left: .75rem; }
 .head { display: flex; gap: 1rem; margin-bottom: 1rem; }
 .head .cover { flex: 0 0 7rem; align-self: start; }
 .head h1 { font-size: 1.35rem; margin: .25rem 0 .35rem; overflow-wrap: anywhere; }
@@ -94,6 +96,30 @@ dialog .chip[aria-pressed=true] { background: var(--ink); }
 fieldset { border: 0; padding: 0; margin: 1rem 0; }
 legend { font-weight: 600; padding: 0; margin-bottom: .4rem; }
 a { color: var(--accent); }
+
+.choice { display: block; width: 100%; min-height: 3.5rem; margin: .5rem 0; padding: .65rem .9rem; text-align: left; border: 1px solid var(--line); border-radius: .5rem; background: var(--bg); }
+.choice b, .choice span { display: block; }
+.choice span { font-size: .875rem; color: var(--soft); }
+#sheet h1 { font-size: 1.35rem; margin: .4rem 0; overflow-wrap: anywhere; }
+.btn:disabled { opacity: .5; cursor: default; }
+
+/* One measure per chart, so one colour. Every bar carries its own number. */
+.tiles { display: flex; gap: 2.5rem; margin: 1rem 0; }
+.tiles dt { color: var(--soft); font-size: .875rem; }
+.tiles dd { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
+.bars { border-collapse: collapse; width: 100%; max-width: 40rem; }
+.bars th { font-weight: 400; text-align: left; white-space: nowrap; padding: .3rem .75rem .3rem 0; }
+.bars td { padding: .3rem 0; }
+.bars td.wide { width: 100%; }
+.bars td.num { text-align: right; padding-left: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bars thead th { color: var(--soft); font-size: .8rem; }
+.bars thead th.num { text-align: right; padding: .3rem 0 .3rem .75rem; }
+.bar { display: block; height: .9rem; min-width: 3px; background: var(--accent); border-radius: 0 4px 4px 0; }
+.columns { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; max-width: 40rem; margin: 0; padding: 0; list-style: none; text-align: center; font-variant-numeric: tabular-nums; }
+.columns li { display: flex; flex-direction: column; justify-content: flex-end; height: 11rem; }
+.columns i { display: block; width: 70%; margin: .2rem auto 0; background: var(--accent); border-radius: 4px 4px 0 0; }
+.columns .score { border-top: 1px solid var(--line); color: var(--soft); padding-top: .25rem; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 #toast {
   position: fixed; left: 50%; bottom: calc(4.5rem + env(safe-area-inset-bottom)); transform: translateX(-50%);
