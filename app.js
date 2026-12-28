@@ -1,5 +1,5 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, surprise, stats, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, seriesOf } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, bundle, seasonAt, yearStats, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, setsOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -9,7 +9,7 @@ const detail = $('detail');
 const toastBox = $('toast');
 const sheet = $('sheet'); // small menus: reasons and Surprise me
 const library = new Map();
-const state = { view: 'next', kind: 'anime', q: '', genre: '', sort: 'popular', listKind: '', listStatus: 'done' };
+const state = { view: 'next', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', listKind: '', listStatus: 'done' };
 let drawing = 0; // rises on every screen change, so late results from an old screen are dropped
 
 function h(tag, props = {}, ...children) {
@@ -136,7 +136,7 @@ const luck = { from: '', kind: '', last: undefined };
 function openSurprise() {
   const entries = [...library.values()];
   const want = entries.filter((e) => e.status === 'want');
-  const picks = shown ? rank(entries, currentResults()) : {};
+  const picks = shown ? rank(entries, currentResults(), followed()) : {};
   const fresh = Object.values(picks).flatMap((items) => items.slice(0, 8)); // only the stronger matches
   const item = surprise({ want, fresh }, luck);
   luck.last = item?.id;
@@ -175,14 +175,171 @@ async function similarTo(item) {
   }
 }
 
-async function seriesFor(item) {
-  const key = (id) => `series:${id}`;
-  const kept = await store.get('similar', key(item.id));
-  if (kept && Date.now() - kept.at < TWO_WEEKS / 2) return kept.items;
-  const items = await seriesOf(item);
-  // One lookup covers the whole series, whichever part is opened next.
-  await store.put('similar', ...items.map((i) => ({ id: key(i.id), at: Date.now(), items }))).catch(() => {});
-  return items;
+/* ---------- Sets: titles that belong together ---------- */
+
+// Item id -> its sets, for everything looked up so far. On disk each set is
+// stored once, and each title points to the sets it is in.
+const sets = new Map();
+const WEEK = TWO_WEEKS / 2;
+
+async function keptSets(item) {
+  if (sets.has(item.id)) return sets.get(item.id);
+  const pointer = await store.get('similar', `sets:${item.id}`);
+  if (!pointer || Date.now() - pointer.at > WEEK) return null;
+  const list = (await Promise.all(pointer.sets.map((id) => store.get('similar', `set:${id}`)))).filter(Boolean).map((r) => r.set);
+  if (list.length < pointer.sets.length) return null;
+  sets.set(item.id, list);
+  return list;
+}
+
+async function setsFor(item) {
+  const kept = await keptSets(item);
+  if (kept) return kept;
+  const list = await setsOf(item);
+  // An anime or manga set is the same from every part, so one lookup covers them all.
+  const covers = item.id.startsWith('anilist:') && list.length ? list[0].parts.map((p) => p.id) : [item.id];
+  for (const id of covers) sets.set(id, list);
+  const at = Date.now();
+  await store.put('similar',
+    ...list.map((set) => ({ id: `set:${set.id}`, at, set })),
+    ...covers.map((id) => ({ id: `sets:${id}`, at, sets: list.map((s) => s.id) }))).catch(() => {});
+  return list;
+}
+
+// The set shown for a title: the one picked by hand, else the closest fit.
+const setOf = (entry) => {
+  const list = sets.get(entry.id) || [];
+  return list.find((s) => s.id === entry.set) || list[0];
+};
+
+// Every part of the series already started, so For you never offers one out of order.
+const followed = () => [...library.values()]
+  .filter((e) => e.status === 'done' || e.status === 'doing')
+  .flatMap((e) => setOf(e)?.parts || []);
+
+// Fast lookups when a screen checks many titles against the list.
+function finder() {
+  const index = new Map();
+  for (const e of library.values()) for (const id of identity(e)) if (!index.has(id)) index.set(id, e);
+  return (item) => library.get(item.id) || identity(item).map((id) => index.get(id)).find(Boolean);
+}
+
+// Looks up sets for the whole list in the background, slowly enough for the
+// catalogs' limits, and redraws as they arrive.
+let gathering = false;
+async function gatherSets() {
+  if (gathering) return;
+  gathering = true;
+  let failures = 0;
+  let fresh = 0;
+  const entries = () => [...library.values()].filter((e) => e.status !== 'no' && !sets.has(e.id)).sort((a, b) => b.updated - a.updated);
+  try {
+    for (const e of entries()) await keptSets(e);
+    drawSets();
+    const tried = new Set();
+    for (let e; (e = entries().find((x) => !tried.has(x.id))) && failures < 2;) {
+      tried.add(e.id);
+      try {
+        await setsFor(e);
+        failures = 0;
+        if (++fresh % 3 === 0) drawSets();
+      } catch {
+        failures++;
+      }
+      await new Promise((done) => setTimeout(done, e.id.startsWith('anilist:') ? 2500 : 800));
+    }
+  } finally {
+    gathering = false;
+  }
+  if (fresh) drawSets();
+}
+
+function drawSets() {
+  if (state.view === 'next') {
+    drawUpNext();
+    if (shown?.done) drawRails(shown.box, rank([...library.values()], currentResults(), followed()));
+  }
+  else if (state.view === 'list' && !detail.open && !sheet.open) showList();
+}
+
+const progressIn = (set, find) => {
+  const main = set.parts.filter((p) => !p.extra);
+  return `${main.filter((p) => find(p)?.status === 'done').length} of ${main.length} finished`;
+};
+
+const when = (p) => (p.upcoming ? `not out yet${p.year ? ` (${p.year})` : ''}` : p.year);
+
+function partRow(p, find, { step, here } = {}) {
+  const entry = find(p);
+  const status = entry && (entry.status === 'doing' ? progressText(entry) : STATUSES[entry.status] + (entry.rating ? `, rated ${entry.rating}` : ''));
+  return h('li', { 'aria-current': String(!!here) },
+    h('button', { className: 'open', disabled: !!here, onclick: () => openDetail(entry || p) },
+      step ? h('span', { className: 'step' }, String(step)) : '', cover(p),
+      h('span', {}, h('span', { className: 'name' }, p.title),
+        h('span', { className: 'meta' }, [p.format, when(p), p.extra && 'side story'].filter(Boolean).join(', ')),
+        status && h('span', { className: 'meta' }, status))));
+}
+
+// Watch next plus the whole set. `item` is the title being viewed, if any.
+function setView(list, current, item, pick) {
+  const find = finder();
+  const { parts } = current;
+  const ids = item && new Set(identity(item));
+  const here = item ? parts.findIndex((p) => identity(p).some((id) => ids.has(id))) : -1;
+  const reading = parts[0].kind === 'manga' || parts[0].kind === 'book';
+  const next = nextPart(parts, (p) => find(p)?.status, here >= 0 ? here : undefined);
+  const whole = h('ol', { className: 'todo parts' });
+  const draw = (all) => {
+    // Long sets open around the current part: Marvel alone has dozens of films.
+    const from = all || parts.length <= 8 ? 0 : Math.max(0, Math.min((here >= 0 ? here : next ? parts.indexOf(next) : 0) - 1, parts.length - 6));
+    const to = all || parts.length <= 8 ? parts.length : from + 6;
+    whole.replaceChildren(...parts.slice(from, to).map((p, i) => partRow(p, find, { step: from + i + 1, here: from + i === here })));
+    more.hidden = to - from === parts.length;
+  };
+  const more = h('button', { className: 'btn', onclick: () => draw(true) }, `Show all ${parts.length}`);
+  draw(false);
+  return [
+    h('h2', {}, reading ? 'Read next' : 'Watch next'),
+    next ? h('ul', { className: 'todo parts up' }, partRow(next, find)) : h('p', { className: 'soft' }, 'Nothing after this. You’re at the end of the set.'),
+    h('h2', {}, `The whole set: ${current.name}`),
+    h('p', { className: 'soft' }, [here >= 0 && `Part ${here + 1} of ${parts.length}`, progressIn(current, find), 'in order of release'].filter(Boolean).join(', ')),
+    list.length > 1 ? chips(Object.fromEntries(list.map((s) => [s.id, s.name])), current.id, pick, 'row', 'Set') : '',
+    whole, h('div', { className: 'row' }, more),
+  ];
+}
+
+// Remembers which set to follow for a title without moving it up the list.
+async function followSet(item, id) {
+  const entry = finder()(item);
+  if (!entry) return;
+  entry.set = id;
+  await store.put('entries', entry);
+}
+
+function openSet(set) {
+  openSheet(h('h1', { id: 'sheet-title' }, set.name), ...setView([set], set));
+}
+
+function setCard(set, find) {
+  const lead = set.parts.find((p) => find(p)) || set.parts[0];
+  return h('div', { className: 'card', role: 'listitem' },
+    h('button', { className: 'open', onclick: () => openSet(set) },
+      h('span', { className: 'stack' }, cover(lead)),
+      h('span', { className: 'name' }, set.name), h('span', { className: 'meta' }, progressIn(set, find))));
+}
+
+// For you: the next part of every set that has been started.
+let upNext = h('div');
+function drawUpNext() {
+  const find = finder();
+  const blocked = blocker([...library.values()]);
+  const started = [...library.values()].filter((e) => e.status === 'done' || e.status === 'doing').sort((a, b) => b.updated - a.updated);
+  const after = new Map();
+  for (const { set } of bundle(started, setOf)) {
+    const next = set && nextPart(set.parts, (p) => find(p)?.status);
+    if (next && !next.upcoming && !blocked(next)) after.set(next, set.name);
+  }
+  upNext.replaceChildren(...(after.size ? [h('h2', {}, 'Next in your sets'), cards('rail', [...after.keys()], (i) => `Next in ${after.get(i)}`, true)] : []));
 }
 
 /* ---------- Shared pieces ---------- */
@@ -253,35 +410,45 @@ async function showNext(turn) {
   if (sources.length || entries.some((e) => e.status === 'want')) {
     view.append(h('div', { className: 'row' }, h('button', { className: 'btn main', onclick: openSurprise }, 'Surprise me')));
   }
+  upNext = h('div');
+  drawUpNext();
   if (!sources.length) {
     view.append(
       h('p', {}, entries.length
         ? 'Recommendations come from titles you finished and rated 6 or higher, or haven’t rated yet. Add one to get started.'
         : 'Add a few titles you’ve already finished. Recommendations for anime, manga, TV shows, movies and books will appear here.'),
-      h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
+      h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'), upNext);
+    gatherSets();
     return;
   }
   const status = h('p', { className: 'soft', role: 'status' }, 'Finding matches…');
   const rails = h('div');
-  view.append(status, rails);
+  view.append(status, upNext, rails);
 
   const results = [];
   shown = { ids: sources.map((s) => s.id).join(), box: rails, results, done: false };
   let failure;
+  // Series already looked up come from this device, so they show at once.
+  for (const e of entries) await keptSets(e);
+  if (turn !== drawing) return;
+  drawUpNext();
   for (const source of sources) {
     try {
+      const sequels = setsFor(source).then(() => { if (turn === drawing) drawUpNext(); }, () => {});
       results.push({ source, items: await similarTo(source) });
+      await sequels;
     } catch (error) {
       failure = error;
     }
     if (turn !== drawing) return;
     status.textContent = `Finding matches… ${results.length} of ${sources.length} titles checked`;
     // Draw the first results at once, then the finished ranking.
-    if (results.length === 1 || source === sources.at(-1)) drawRails(rails, rank([...library.values()], results));
+    if (results.length === 1 || source === sources.at(-1)) drawRails(rails, rank([...library.values()], results, followed()));
   }
   shown.done = true;
   status.textContent = `Based on ${results.length} ${results.length === 1 ? 'title' : 'titles'} you finished.`;
   if (failure) view.append(problem(failure, () => go('next')));
+  gatherSets();
 }
 
 const votes = (n) => `${n.toLocaleString()} ${n === 1 ? 'vote' : 'votes'}`;
@@ -304,6 +471,8 @@ function drawRails(box, picks) {
 /* ---------- Browse ---------- */
 
 const SORTS = { popular: 'Most popular', top: 'Highest rated', trending: 'Trending now' };
+// Earliest decade offered, and the range for anything older.
+const FIRST_YEAR = { anime: [1960], manga: [1960], tv: [1950], movie: [1900], book: [1900, '1000-1899'] };
 const SORTS_FOR = { anime: ['popular', 'top', 'trending'], manga: ['popular', 'top', 'trending'], tv: ['popular', 'top', 'trending'], movie: ['popular'], book: ['popular', 'top'] };
 
 function showBrowse() {
@@ -340,7 +509,7 @@ function showBrowse() {
       status.remove();
       const grid = cards('grid', items);
       if (items.length) results.append(grid);
-      else if (page === 1) results.append(h('p', {}, 'Nothing found. Check the spelling, or try another format or genre.'));
+      else if (page === 1) results.append(h('p', {}, 'Nothing found. Check the spelling, or try another format, genre or year.'));
       hideFinished();
       const left = [...grid.children].filter((c) => !c.hidden).length;
       if (more && left < items.length && left < 6 && skipped < 4) return load(page + 1, skipped + 1);
@@ -360,12 +529,29 @@ function showBrowse() {
         options.map(([value, text]) => h('option', { value, selected: value === state[key] }, text)));
       return el;
     };
+    // Whole decades and single years, grouped so the phone's picker stays easy to scan.
+    const yearSelect = () => {
+      const [first, older] = FIRST_YEAR[state.kind];
+      const last = new Date().getFullYear() + 1;
+      const option = (value, text) => h('option', { value, selected: value === state.years }, text);
+      const groups = [];
+      for (let decade = Math.floor(last / 10) * 10; decade >= first; decade -= 10) {
+        const years = Array.from({ length: 10 }, (_, i) => decade + 9 - i).filter((y) => y <= last);
+        groups.push(h('optgroup', { label: `${decade}s` }, option(`${decade}-${decade + 9}`, `All ${decade}s`), years.map((y) => option(String(y), String(y)))));
+      }
+      const el = h('select', { 'aria-label': 'Release year', onchange: () => { state.years = el.value; load(); } },
+        option('', 'Any year'), groups, older && option(older, `Before ${first}`));
+      return el;
+    };
     const sorts = SORTS_FOR[state.kind];
     if (!sorts.includes(state.sort)) state.sort = 'popular';
+    const [first] = FIRST_YEAR[state.kind];
+    if (state.years && Number(state.years.slice(0, 4)) < first) state.years = '';
     controls.replaceChildren(
       chips(TABS, state.kind, (kind) => { state.kind = kind; drawControls(); load(); }, 'row kinds', 'Format'),
       h('div', { className: 'row' },
         select('Genre', [['', 'All genres'], ...genresFor(state.kind).map((g) => [g, g])], 'genre'),
+        yearSelect(),
         sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')),
       h('label', { className: 'switch' },
         h('input', {
@@ -399,12 +585,19 @@ function showList() {
   const mine = [...library.values()]
     .filter((e) => e.status === state.listStatus && (!state.listKind || e.kind === state.listKind))
     .sort((a, b) => b.updated - a.updated);
+  const find = finder();
+  const together = localStorage.getItem('separate') !== 'yes';
+  const meta = { no: whyNot, doing: progressText }[state.listStatus];
+  const groups = together && state.listStatus !== 'no' ? bundle(mine, setOf) : mine.map((e) => ({ entries: [e] }));
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restore(file) });
   view.replaceChildren(
     h('h1', {}, 'My list'),
     chips(STATUSES, state.listStatus, (s) => { state.listStatus = s; showList(); }, 'row pairs', 'Status'),
     chips({ '': 'All', ...TABS }, state.listKind, (k) => { state.listKind = k; showList(); }, 'row kinds', 'Format'),
-    mine.length ? cards('grid', mine, { no: whyNot, doing: progressText }[state.listStatus]) : h('p', {}, state.listStatus === 'no'
+    state.listStatus !== 'no' ? h('label', { className: 'switch' },
+      h('input', { type: 'checkbox', checked: together, onchange: (e) => { localStorage.setItem('separate', e.target.checked ? 'no' : 'yes'); showList(); } }),
+      'Bundle series together') : '',
+    mine.length ? h('div', { className: 'grid', role: 'list' }, groups.map((g) => (g.set ? setCard(g.set, find) : card(g.entries[0], meta?.(g.entries[0]))))) : h('p', {}, state.listStatus === 'no'
       ? 'Nothing here. Titles you turn down in For you are kept here, so you can change your mind.'
       : 'Nothing here yet. Find a title in Browse and add it.'),
     h('h2', {}, 'Backup'),
@@ -412,7 +605,8 @@ function showList() {
     h('div', { className: 'row' },
       h('button', { className: 'btn', disabled: !library.size, onclick: backup }, 'Save a backup'),
       h('button', { className: 'btn', onclick: () => file.click() }, 'Restore a backup'), file),
-    h('p', { className: 'soft' }, 'Titles come from AniList, TVmaze, Wikipedia and Open Library.'));
+    h('p', { className: 'soft' }, 'Titles come from AniList, TVmaze, Wikipedia, Wikidata and Open Library.'));
+  gatherSets();
 }
 
 async function backup() {
@@ -490,14 +684,39 @@ function showUnfinished() {
   ];
 }
 
-function openGenre(name) {
-  const list = [...library.values()].filter((e) => e.status === 'done' && e.genres.includes(name)).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+function openFinished(name, test) {
+  const list = [...library.values()].filter((e) => e.status === 'done' && test(e)).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   openSheet(
     h('h1', { id: 'sheet-title' }, name),
     h('p', { className: 'soft' }, `${list.length} finished, highest rated first`),
     cards('grid', list, (e) => [KIND_NAME[e.kind], e.year].filter(Boolean).join(', ')));
 }
 
+
+// Which release years the finished titles come from.
+function yearChart() {
+  const box = h('section');
+  let kind = '';
+  let all = false;
+  const draw = () => {
+    const { years, top, unknown } = yearStats([...library.values()], kind);
+    const most = Math.max(...years.map((y) => y.count));
+    const note = [top && `Most came out in the ${top.year}s (${top.count})`, unknown && `${unknown} with no known year`].filter(Boolean).join(', ');
+    box.replaceChildren(
+      h('h2', {}, 'Release years'),
+      chips({ '': 'All', ...TABS }, kind, (k) => { kind = k; all = false; draw(); }, 'row kinds', 'Format'),
+      h('p', { className: 'soft' }, note || 'Nothing finished here yet.'),
+      years.length ? h('table', { className: 'bars' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Year'), h('th', { colSpan: 2, className: 'num' }, 'Finished'))),
+        h('tbody', {}, years.slice(0, all ? undefined : 10).map((y) => h('tr', { onclick: () => openFinished(`Released in ${y.year}`, (e) => e.year === y.year && (!kind || e.kind === kind)) },
+          h('th', { scope: 'row' }, h('button', {}, String(y.year))),
+          h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(y.count / most) * 100}%` })),
+          h('td', { className: 'num' }, String(y.count)))))) : '',
+      years.length > 10 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { all = !all; draw(); } }, all ? 'Show fewer years' : 'Show all years')) : '');
+  };
+  draw();
+  return box;
+}
 
 function showStats() {
   const s = stats([...library.values()]);
@@ -518,13 +737,14 @@ function showStats() {
     s.genres.length
       ? h('table', { className: 'bars' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Genre'), h('th', { colSpan: 2, className: 'num' }, 'Finished'), h('th', { className: 'num' }, 'Your average'))),
-        h('tbody', {}, s.genres.slice(0, state.allGenres ? undefined : 8).map((g) => h('tr', { onclick: () => openGenre(g.name) },
+        h('tbody', {}, s.genres.slice(0, state.allGenres ? undefined : 8).map((g) => h('tr', { onclick: () => openFinished(g.name, (e) => e.genres.includes(g.name)) },
           h('th', { scope: 'row' }, h('button', {}, g.name)),
           h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(g.count / most) * 100}%` })),
           h('td', { className: 'num' }, String(g.count)),
           h('td', { className: 'num' }, g.average == null ? '–' : g.average.toFixed(1))))))
       : h('p', {}, 'The titles you’ve finished don’t list any genres.'),
     s.genres.length > 8 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { state.allGenres = !state.allGenres; showStats(); } }, state.allGenres ? 'Show fewer genres' : 'Show all genres')) : '',
+    yearChart(),
     h('h2', {}, 'Your ratings'),
     s.rated
       ? h('ol', { className: 'columns' }, s.ratings.map((n, i) => h('li', {},
@@ -568,6 +788,7 @@ function openDetail(item) {
   const actions = h('div');
   const more = h('div');
   const series = h('div');
+  const seasons = h('div');
   const synopsis = h('p', { className: 'synopsis' }, item.synopsis);
 
   const update = async (changes) => {
@@ -602,30 +823,41 @@ function openDetail(item) {
         h('button', { className: 'btn', 'aria-label': `Forward one ${unit.toLowerCase()}`, onclick: () => move(at + 1) }, '+1')),
       h('p', { className: 'soft' }, progressText(entry)), track(entry));
   };
-  let parts = [];
+  let found = [];
   const drawSeries = () => {
-    if (parts.length < 2) return;
-    const here = parts.findIndex((p) => p.id === item.id);
-    series.replaceChildren(
-      h('h2', {}, item.kind === 'anime' ? 'Watch order' : 'Reading order'),
-      h('p', { className: 'soft' }, `In order of release. This is ${here + 1} of ${parts.length}.`),
-      h('ol', { className: 'todo parts' }, parts.map((p, i) => {
-        const entry = library.get(p.id);
-        const status = entry && (entry.status === 'doing' ? progressText(entry) : STATUSES[entry.status] + (entry.rating ? `, rated ${entry.rating}` : ''));
-        return h('li', { 'aria-current': String(i === here) },
-          h('button', { className: 'open', disabled: i === here, onclick: () => openDetail(p) },
-            h('span', { className: 'step' }, String(i + 1)), cover(p),
-            h('span', {}, h('span', { className: 'name' }, p.title),
-              h('span', { className: 'meta' }, [p.format, p.upcoming ? `not out yet${p.year ? ` (${p.year})` : ''}` : p.year].filter(Boolean).join(', ')),
-              status && h('span', { className: 'meta' }, status))));
+    if (item.kind === 'tv') drawSeasons();
+    if (!found.length) return;
+    const current = found.find((s) => s.id === chosen) || found[0];
+    series.replaceChildren(...setView(found, current, item, async (id) => {
+      chosen = id;
+      drawSeries();
+      await followSet(item, id);
+    }));
+  };
+  let chosen = entryFor(item)?.set;
+  const drawSeasons = () => {
+    if (!item.seasons?.length) return;
+    const entry = entryFor(item);
+    const out = item.seasons.reduce((a, b) => a + b, 0);
+    const seen = entry?.status === 'done' ? out : entry?.progress || 0;
+    const next = seen < out && seasonAt(item.seasons, seen + 1);
+    let start = 0;
+    seasons.replaceChildren(
+      ...(entry ? [h('h2', {}, 'Watch next'), h('p', {}, next ? `Season ${next.season}, episode ${next.episode}` : 'You’ve seen every episode out so far.')] : []),
+      h('h2', {}, 'Seasons'),
+      h('ol', { className: 'todo' }, item.seasons.map((count, i) => {
+        const done = Math.max(0, Math.min(count, seen - start));
+        start += count;
+        return h('li', {}, h('span', {}, h('span', { className: 'name' }, `Season ${i + 1}`),
+          h('span', { className: 'meta' }, [item.seasonYears?.[i], `${count} ${count === 1 ? 'episode' : 'episodes'}`, done === count ? 'finished' : done && `${done} watched`].filter(Boolean).join(', '))));
       })));
   };
   const showSeries = async () => {
     try {
-      parts = await seriesFor(item);
+      found = await setsFor(item);
       if (turn === detailTurn) drawSeries();
     } catch (error) {
-      if (turn === detailTurn) series.replaceChildren(h('h2', {}, 'Watch order'), problem(error, showSeries));
+      if (turn === detailTurn) series.replaceChildren(h('h2', {}, 'The whole set'), problem(error, showSeries));
     }
   };
   const showSimilar = async () => {
@@ -668,14 +900,14 @@ function openDetail(item) {
   detail.replaceChildren(
     h('button', { className: 'btn close', onclick: () => detail.close() }, 'Close'),
     top,
-    actions, series, h('h2', {}, 'About'), synopsis,
+    actions, seasons, series, h('h2', {}, 'About'), synopsis,
     item.url && h('p', {}, h('a', { href: item.url, target: '_blank', rel: 'noopener' }, `Read more on ${{ anilist: 'AniList', tvmaze: 'TVmaze', wiki: 'Wikipedia', openlibrary: 'Open Library' }[item.id.split(':')[0]]}`)),
     more);
   redrawDetail = draw;
   drawFacts();
   drawTop();
   draw();
-  if (item.id.startsWith('anilist:')) showSeries();
+  showSeries();
   if (!entryFor(item)) more.append(h('button', { className: 'btn', onclick: showSimilar }, 'Find similar titles'));
   // Series lengths change while a show is running, so look again for anything in progress.
   if (!item.synopsis || item.kind === 'tv' || (item.kind === 'movie' && item.minutes === undefined) || (UNITS[item.kind] && (item.total === undefined || item.trailer === undefined || entryFor(item)?.status === 'doing'))) {
@@ -686,6 +918,7 @@ function openDetail(item) {
         await keepInfo(item, info);
         if (turn !== detailTurn) return;
         drawFacts();
+        if (item.kind === 'tv') drawSeasons();
         if (item.trailer && !before) drawTop();
         synopsis.textContent = item.synopsis || 'No description available.';
         if (entryFor(item)?.status === 'doing' && !actions.contains(document.activeElement)) draw();
@@ -723,7 +956,8 @@ function refresh() {
   else if (state.view === 'stats') showStats();
   else {
     const entries = [...library.values()];
-    if (shown?.done && shown.ids === pickSources(entries).map((s) => s.id).join()) drawRails(shown.box, rank(entries, currentResults()));
+    drawUpNext();
+    if (shown?.done && shown.ids === pickSources(entries).map((s) => s.id).join()) drawRails(shown.box, rank(entries, currentResults(), followed()));
     else showNext(++drawing);
   }
 }

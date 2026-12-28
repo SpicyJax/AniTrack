@@ -57,7 +57,13 @@ function medium(item) {
 export function identity(item) {
   const m = medium(item);
   const names = [item.title, item.alt].map(norm).filter(Boolean);
-  return [item.id, ...names.map((n) => `${m}:${n}`)];
+  // AniList and TVmaze give every work its own id, and similar names there are
+  // different works: "K-ON!" and "K-ON!!", or two shows called "Shameless".
+  if (m !== 'movie' && m !== 'book') return [item.id];
+  // Films come from two catalogs. Remakes share a name, so the year must be
+  // within one: each film lists its own year and the next.
+  const years = m === 'movie' ? (item.year ? [`:${item.year}`, `:${item.year + 1}`] : [':?']) : [''];
+  return [item.id, ...names.flatMap((n) => years.map((y) => `${m}:${n}${y}`))];
 }
 
 // Which finished titles drive recommendations: the latest liked ones, so
@@ -121,8 +127,10 @@ export function blocker(library) {
 // `because` (source titles) on each item. A finished movie says more about which
 // movie to watch than a finished anime does, so matches across kinds count less.
 // Anything already logged or ruled out is left out.
-export function rank(library, results) {
-  const known = new Set(library.flatMap(identity));
+// `followed` holds the parts of series already started; those are suggested in
+// order under "Next in your sets" instead.
+export function rank(library, results, followed = []) {
+  const known = new Set([...library, ...followed].flatMap(identity));
   const taste = genreTaste(library);
   const blocked = blocker(library);
   const found = new Map();
@@ -184,12 +192,70 @@ export function progressText(entry) {
   const unit = UNITS[entry.kind];
   if (!unit) return 'In progress';
   const n = entry.progress || 0;
-  let left = n;
-  const season = (entry.seasons || []).findIndex((count) => (left > count ? ((left -= count), false) : true));
-  const where = n && season >= 0 && entry.seasons.length > 1 ? ` (season ${season + 1}, episode ${left})` : '';
+  const at = n && entry.seasons?.length > 1 && seasonAt(entry.seasons, n);
+  const where = at ? ` (season ${at.season}, episode ${at.episode})` : '';
   const start = n ? `${unit} ${n}${where}` : 'Not started';
   if (entry.total) return n ? `${start} of ${entry.total}` : `${start}, ${entry.total} ${unit.toLowerCase()}s`;
   return entry.out ? `${start}, ${entry.out} out so far` : start;
+}
+
+// What to start after part `after` of a set, or after the last part begun when
+// `after` is left out. Side stories and specials (`extra`) are never "next".
+export function nextPart(parts, statusOf, after) {
+  const last = after ?? parts.findLastIndex((p) => ['done', 'doing'].includes(statusOf(p)));
+  return parts.find((p, i) => i > last && !p.extra && !['done', 'doing', 'no'].includes(statusOf(p))) || null;
+}
+
+// A short special between seasons is an extra. One after the last season stays,
+// because some series end that way ("Attack on Titan").
+export function markExtras(parts) {
+  const short = (p) => ['OVA', 'Special', 'TV short', 'Web series', 'One-shot'].includes(p.format) && p.total != null && p.total < 6;
+  const lastSeason = parts.findLastIndex((p) => !p.extra && !short(p));
+  return parts.map((p, i) => ({ ...p, extra: p.extra || (short(p) && i < lastSeason) }));
+}
+
+// Puts entries of one set together, in the order the set first appears.
+export function bundle(entries, setOf) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const set = setOf(entry);
+    const key = set ? set.id : entry.id;
+    if (!groups.has(key)) groups.set(key, { set, entries: [] });
+    groups.get(key).entries.push(entry);
+  }
+  return [...groups.values()];
+}
+
+// Episode number across a whole show -> season and episode.
+export function seasonAt(seasons, n) {
+  let left = n;
+  for (let i = 0; i < seasons.length; i++) {
+    if (left <= seasons[i]) return { season: i + 1, episode: left };
+    left -= seasons[i];
+  }
+  return null;
+}
+
+// "2012" or "2010-2019" -> [first, last]; empty -> null.
+export function yearRange(text) {
+  const [from, to = from] = (text || '').split('-').map(Number);
+  return from ? [from, to] : null;
+}
+
+// Finished titles by the year they came out, newest first.
+export function yearStats(library, kind) {
+  const done = library.filter((e) => e.status === 'done' && (!kind || e.kind === kind));
+  const count = (of) => {
+    const totals = new Map();
+    for (const e of done) if (e.year) totals.set(of(e.year), (totals.get(of(e.year)) || 0) + 1);
+    return [...totals].map(([year, n]) => ({ year, count: n })).sort((a, b) => b.year - a.year);
+  };
+  const decades = count((y) => Math.floor(y / 10) * 10);
+  return {
+    years: count((y) => y),
+    top: decades.reduce((best, d) => (d.count > (best?.count || 0) ? d : best), null),
+    unknown: done.filter((e) => !e.year).length,
+  };
 }
 
 // The running time in a Wikipedia film infobox, in minutes. Editors write it as
@@ -257,6 +323,7 @@ export function readBackup(json) {
       cover: link(e.cover),
       url: link(e.url),
       wiki: text(e.wiki, 500),
+      set: text(e.set, 100),
       synopsis: text(e.synopsis, 10000),
       genres: Array.isArray(e.genres) ? e.genres.filter((g) => typeof g === 'string').slice(0, 30) : [],
       score: Number.isFinite(e.score) ? e.score : null,

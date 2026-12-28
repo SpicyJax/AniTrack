@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
 //   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
 // Wikipedia's "more like this" search links the kinds together.
-import { GENRES, genresFrom, runtimeFrom, norm, baseTitle, identity } from './core.js';
+import { GENRES, genresFrom, runtimeFrom, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -43,7 +43,20 @@ const FORMATS = {
   MANGA: 'Manga', NOVEL: 'Light novel', ONE_SHOT: 'One-shot',
 };
 
+// AniList allows 30 requests a minute. Going over blocks every request for a
+// while, so past 25 in the last minute the next one waits its turn.
+const asked = [];
+let turnstile = Promise.resolve();
+function anilistTurn() {
+  turnstile = turnstile.then(async () => {
+    if (asked.length >= 25) await wait(asked[asked.length - 25] + 60_000 - Date.now());
+    asked.push(Date.now());
+  });
+  return turnstile;
+}
+
 async function anilist(query, variables) {
+  await anilistTurn();
   const body = await getJson('https://graphql.anilist.co', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -89,17 +102,21 @@ function fromAnilist(m) {
 // MUSIC entries are single music videos, not something to track.
 const usable = (m) => m && !m.isAdult && m.format !== 'MUSIC';
 
-async function browseAnilist({ kind, q, genre, sort, page }) {
+async function browseAnilist({ kind, q, genre, years, sort, page }) {
+  const range = yearRange(years);
   const data = await anilist(
-    `query($type:MediaType,$q:String,$genre:String,$sort:[MediaSort],$page:Int){
+    `query($type:MediaType,$q:String,$genre:String,$sort:[MediaSort],$page:Int,$after:FuzzyDateInt,$before:FuzzyDateInt){
       Page(page:$page,perPage:30){pageInfo{hasNextPage}
-        media(type:$type,search:$q,genre:$genre,sort:$sort,isAdult:false,format_not:MUSIC){${MEDIA}}}}`,
+        media(type:$type,search:$q,genre:$genre,sort:$sort,startDate_greater:$after,startDate_lesser:$before,isAdult:false,format_not:MUSIC){${MEDIA}}}}`,
     {
       type: kind === 'anime' ? 'ANIME' : 'MANGA',
       q: q || undefined,
       genre: genre || undefined,
       sort: [q ? 'SEARCH_MATCH' : { popular: 'POPULARITY_DESC', top: 'SCORE_DESC', trending: 'TRENDING_DESC' }[sort]],
       page,
+      // Dates are numbers like 20120415; a bare year is 20120000.
+      after: range ? range[0] * 10000 - 1 : undefined,
+      before: range ? (range[1] + 1) * 10000 : undefined,
     },
   );
   return { items: data.Page.media.filter(usable).map(fromAnilist), more: data.Page.pageInfo.hasNextPage };
@@ -128,13 +145,14 @@ async function similarAnilist(id) {
   return [...close.filter(usable).map(fromAnilist), ...votedBy(data.Media), ...close.flatMap(votedBy)];
 }
 
-// Every season, film and special of a series, oldest first. AniList only links
+// { id, name, parts } for an anime or manga: every season, film and special, oldest first. AniList only links
 // neighbours (season 1 to season 2), so follow the links outward from one title.
 const MAIN_LINE = ['SEQUEL', 'PREQUEL', 'PARENT'];
-export async function seriesOf(item) {
+async function anilistSet(item) {
   const type = item.kind === 'anime' ? 'ANIME' : 'MANGA';
   const found = new Map();
   const visited = new Set();
+  const main = new Set(); // on the sequel line, as opposed to side stories
   let next = [Number(item.id.split(':')[1])];
   const links = (inner) => `relations{edges{relationType(version:2) node{${inner}}}}`;
   for (let round = 0; next.length && round < 6; round++) {
@@ -145,6 +163,7 @@ export async function seriesOf(item) {
     const open = new Set();
     const walk = (m) => {
       found.set(m.id, m);
+      main.add(m.id);
       if (!m.relations) return open.add(m.id);
       visited.add(m.id);
       for (const { relationType, node } of m.relations.edges) {
@@ -156,7 +175,10 @@ export async function seriesOf(item) {
     data.Page.media.forEach(walk);
     next = [...open].filter((id) => !visited.has(id));
   }
-  return [...found.values()].map(fromAnilist).sort((a, b) => a.released.localeCompare(b.released));
+  const parts = markExtras([...found.values()]
+    .map((m) => ({ ...fromAnilist(m), extra: !main.has(m.id) }))
+    .sort((a, b) => a.released.localeCompare(b.released)));
+  return { id: parts[0].id, name: baseTitle((parts.find((p) => !p.extra) || parts[0]).title), parts };
 }
 
 // Turn Wikipedia article titles into AniList entries, in one request.
@@ -222,12 +244,14 @@ async function airingShows() {
     .map(fromTvmaze);
 }
 
-async function browseTv({ q, genre, sort, page }) {
+async function browseTv({ q, genre, years, sort, page }) {
+  const range = yearRange(years);
   let items;
   if (q) items = (await getJson(`${TVMAZE}/search/shows?${new URLSearchParams({ q })}`)).map((r) => r.show).filter((s) => !isAnime(s)).map(fromTvmaze);
   else if (sort === 'trending') items = await airingShows();
   else items = await popularShows();
   if (genre) items = items.filter((i) => i.genres.includes(genre));
+  if (range) items = items.filter((i) => i.year >= range[0] && i.year <= range[1]);
   if (!q && sort === 'top') items = [...items].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   return { items: items.slice((page - 1) * 30, page * 30), more: items.length > page * 30 };
 }
@@ -261,12 +285,17 @@ async function tvInfo(item) {
   if (norm(s.name) !== norm(item.title)) return {}; // the search settled for another show
   const out = s._embedded.episodes.filter((e) => e.airstamp && Date.parse(e.airstamp) <= Date.now());
   const seasons = {};
-  for (const e of out) seasons[e.season] = (seasons[e.season] || 0) + 1;
+  const years = {};
+  for (const e of out) {
+    seasons[e.season] = (seasons[e.season] || 0) + 1;
+    years[e.season] ??= Number(e.airdate?.slice(0, 4)) || null;
+  }
   return {
     synopsis: item.synopsis || plain(s.summary),
     total: s.status === 'Ended' ? out.length || null : null,
     out: out.length || null,
     seasons: Object.values(seasons),
+    seasonYears: Object.values(years),
   };
 }
 
@@ -325,8 +354,11 @@ function fromWikipedia(p, kind) {
 const quoted = (s) => `"${s.replace(/"/g, ' ').trim()}"`;
 const WIKI_GENRE = { 'Sci-Fi': 'science fiction', Historical: 'historical', Romance: 'romantic' };
 
-async function browseMovies({ q, genre, page }) {
-  const words = [q.replace(/[^\p{L}\p{N}'’.\- ]/gu, ' '), genre && quoted(`${WIKI_GENRE[genre] || genre.toLowerCase()} film`)];
+async function browseMovies({ q, genre, years, page }) {
+  const range = yearRange(years);
+  // Wikipedia files every film under its year, as in "2012 films".
+  const filed = range && `incategory:"${Array.from({ length: range[1] - range[0] + 1 }, (_, i) => `${range[0] + i} films`).join('|')}"`;
+  const words = [q.replace(/[^\p{L}\p{N}'’.\- ]/gu, ' '), genre && quoted(`${WIKI_GENRE[genre] || genre.toLowerCase()} film`), filed];
   const { pages, next } = await wikipedia(words.filter(Boolean).join(' '), 'movie', {
     sort: q ? undefined : 'incoming_links_desc',
     offset: (page - 1) * 20,
@@ -354,10 +386,11 @@ async function findArticle(item) {
 
 const SUBJECT = { 'Sci-Fi': 'science fiction', Historical: 'historical fiction', Sports: 'sports', War: 'war stories' };
 
-async function browseBooks({ q, genre, sort, page }) {
+async function browseBooks({ q, genre, years, sort, page }) {
+  const range = yearRange(years);
   const parts = [q.replace(/[^\p{L}\p{N}'’.\- ]/gu, ' ').trim(), genre && `subject:"${SUBJECT[genre] || genre.toLowerCase()}"`];
   const params = new URLSearchParams({
-    q: parts.filter(Boolean).join(' ') || 'subject:fiction',
+    q: [parts.filter(Boolean).join(' ') || 'subject:fiction', range && `first_publish_year:[${range.join(' TO ')}]`].filter(Boolean).join(' '),
     fields: 'key,title,author_name,cover_i,first_publish_year,ratings_average,subject,editions,editions.title,editions.cover_i',
     lang: 'en', limit: '30', page,
   });
@@ -412,7 +445,133 @@ async function bookSynopsis(item) {
   return plain(typeof d === 'string' ? d : d?.value).split(/\n-{3,}|\n\(\[source/i)[0];
 }
 
+/* ---------- Wikidata: film, book and TV series ---------- */
+
+// Editors record several dates per title, some only as a year (stored as 1 January).
+export function releaseDate(dates) {
+  const year = [...dates].sort()[0]?.slice(0, 4);
+  if (!year) return releaseKey();
+  return dates.filter((d) => d.startsWith(year) && !d.endsWith('-01-01')).sort()[0] || `${year}-99-99`;
+}
+
+// Wikidata stores article links the way MediaWiki writes them.
+const articleUrl = (title) =>
+  `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_')).replace(/'/g, '%27').replace(/%(3B|40|24|2C|2F|3A)/g, decodeURIComponent)}`;
+
+// `link` is how the set is recorded: P179 is "part of the series", P8345 is
+// "media franchise", which is what TV spin-offs use.
+async function wikidataSets(who, kind, link = kind === 'tv' ? 'wdt:P179|wdt:P8345' : 'wdt:P179') {
+  const same = {
+    tv: '?m wdt:P8600 ?tv.',
+    book: '?item wdt:P50 ?author. ?m wdt:P50 ?author.', // leaves out unofficial books
+    movie: 'OPTIONAL { ?m wdt:P8600 ?tv }',
+  }[kind];
+  const query = `SELECT ?set ?setLabel ?m ?article (SAMPLE(?tv) AS ?show) (GROUP_CONCAT(DISTINCT STR(?d);separator=" ") AS ?dates) WHERE {
+    ${who} ?item ${link} ?set. ?m ${link} ?set. ${same}
+    ?article schema:about ?m; schema:isPartOf <https://en.wikipedia.org/>.
+    OPTIONAL { ?m wdt:P577|wdt:P580 ?d }
+    SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
+  } GROUP BY ?set ?setLabel ?m ?article LIMIT 400`;
+  const body = await getJson(`https://query.wikidata.org/sparql?${new URLSearchParams({ query, format: 'json' })}`);
+  const sets = new Map();
+  for (const row of body.results.bindings) {
+    const id = row.set.value.split('/').pop();
+    if (!sets.has(id)) sets.set(id, { id, name: row.setLabel.value, members: [] });
+    sets.get(id).members.push({
+      article: decodeURIComponent(row.article.value.split('/wiki/')[1]).replace(/_/g, ' '),
+      show: row.show?.value,
+      released: releaseDate((row.dates?.value || '').split(' ').filter(Boolean).map((d) => d.slice(0, 10))),
+    });
+  }
+  // Critics' lists and studio catalogs are recorded like series, but are not one.
+  return [...sets.values()].filter((s) => !/^Q\d+$|\b(list|greatest|best|top \d+|\d{2,} (films|movies|books|novels)|studios?|classics)\b/i.test(s.name));
+}
+
+async function articles(titles) {
+  const pages = [];
+  for (let i = 0; i < titles.length; i += 20) {
+    const params = new URLSearchParams({
+      action: 'query', format: 'json', formatversion: '2', origin: '*', titles: titles.slice(i, i + 20).join('|'),
+      prop: 'pageimages|extracts|description', pilicense: 'any', piprop: 'thumbnail', pithumbsize: '330', pilimit: '20',
+      exintro: '1', explaintext: '1', exlimit: '20',
+    });
+    pages.push(...((await wikiJson(`https://en.wikipedia.org/w/api.php?${params}`)).query?.pages || []));
+  }
+  return pages;
+}
+
+// Series pages list collections ("The Hobbit trilogy") next to the films themselves.
+const IS_PART = {
+  movie: (d) => /film/i.test(d) && !/film series|films|trilogy|franchise|short film|\bseries\b/i.test(d),
+  book: (d) => !/film|television|video game|trilogy|franchise|book series|novel series|series of|comic/i.test(d),
+};
+
+// Null for after-shows and the like, which are not part of the story.
+async function relatedShow(id) {
+  const show = await getJson(`${TVMAZE}/shows/${id}`);
+  return ['Talk Show', 'News', 'Variety', 'Panel Show', 'Award Show'].includes(show.type) ? null : fromTvmaze(show);
+}
+
+async function findSets(item) {
+  if (item.id.startsWith('anilist:')) return [await anilistSet(item)];
+  const [source, key] = item.id.split(':');
+  const byArticle = async (title) => {
+    const who = `<${articleUrl(title)}> schema:about ?item.`;
+    const found = await wikidataSets(who, item.kind);
+    return found.length || item.kind !== 'movie' ? found : wikidataSets(who, 'movie', 'wdt:P8345');
+  };
+  let sets = [];
+  if (source === 'tvmaze') sets = await wikidataSets(`?item wdt:P8600 "${key}".`, 'tv');
+  if (source === 'openlibrary') sets = await wikidataSets(`?item wdt:P648 "${key}".`, 'book');
+  if (!sets.length && source !== 'tvmaze') {
+    const title = await findArticle(item);
+    if (title) sets = await byArticle(title);
+  }
+  if (!sets.length) return [];
+
+  const members = sets.flatMap((s) => s.members);
+  const items = new Map(); // article title -> item
+  if (item.kind === 'tv') {
+    const known = new Map((await popularShows()).map((s) => [s.id, s]));
+    const ids = [...new Set(members.map((m) => m.show).filter(Boolean))].slice(0, 40);
+    let lookups = 0;
+    const shows = new Map();
+    for (const id of ids) {
+      const show = known.get(`tvmaze:${id}`) || (lookups++ < 8 ? await relatedShow(id) : null);
+      if (show) shows.set(id, show);
+    }
+    for (const m of members) if (shows.has(m.show)) items.set(m.article, shows.get(m.show));
+  } else {
+    for (const p of await articles([...new Set(members.map((m) => m.article))].slice(0, 100))) {
+      if (!p.missing && IS_PART[item.kind](p.description || item.kind.replace('movie', 'film'))) items.set(p.title, fromWikipedia(p, item.kind));
+    }
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const own = norm(item.title);
+  return sets
+    .map(({ id, name, members: list }) => ({
+      id, name,
+      parts: list
+        .filter((m) => items.has(m.article))
+        .map((m) => {
+          const part = items.get(m.article);
+          return { ...part, released: m.released, year: Number(m.released.slice(0, 4)) === 9999 ? part.year : Number(m.released.slice(0, 4)), upcoming: m.released.slice(0, 4) === '9999' || (m.released > today && !m.released.startsWith(`${today.slice(0, 4)}-99`)) };
+        })
+        .sort((a, b) => a.released.localeCompare(b.released))
+        // Some titles have two pages, such as a play and its script.
+        .filter((p, i, all) => all.findIndex((o) => norm(o.title) === norm(p.title) && o.year === p.year) === i),
+    }))
+    // Closest set first: "Avengers" before the whole Marvel universe.
+    .sort((a, b) => own.includes(norm(b.name)) - own.includes(norm(a.name)) || a.parts.length - b.parts.length);
+}
+
 /* ---------- Used by the app ---------- */
+
+// The sets a title belongs to, each in release order; the first is the closest fit.
+export async function setsOf(item) {
+  return (await findSets(item)).filter((s) => s.parts.length > 1);
+}
 
 export function browse(options) {
   const by = { anime: browseAnilist, manga: browseAnilist, tv: browseTv, movie: browseMovies, book: browseBooks };

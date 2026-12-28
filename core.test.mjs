@@ -1,8 +1,8 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, duration, readBackup, writeBackup } from './core.js';
-import { releaseKey } from './sources.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, duration, nextPart, markExtras, bundle, yearRange, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
 const entry = (id, rating, extra = {}) => ({ ...item(id), status: 'done', rating, updated: 1, ...extra });
@@ -24,6 +24,28 @@ test('an anime film matches the same movie, but not a same-named series', () => 
   const series = identity(item('anilist:2', { title: 'Your Name', format: 'TV' }));
   assert.ok(movie.some((k) => animeFilm.includes(k)));
   assert.ok(!movie.some((k) => series.includes(k)));
+});
+
+test('sequels, remakes and namesakes are different works', () => {
+  const same = (a, b) => identity(a).some((k) => identity(b).includes(k));
+  assert.ok(!same(item('anilist:1', { title: 'K-ON!' }), item('anilist:2', { title: 'K-ON!!' })));
+  assert.ok(!same(item('tvmaze:1', { kind: 'tv', title: 'Shameless' }), item('tvmaze:2', { kind: 'tv', title: 'Shameless' })));
+  const film = (id, year) => item(id, { kind: 'movie', title: 'Dune', year });
+  assert.ok(!same(film('wiki:1', 1984), film('wiki:2', 2021)));
+  assert.ok(same(film('wiki:1', 2016), item('anilist:9', { title: 'Dune', format: 'Movie', year: 2017 })));
+});
+
+test('parts of a series already started are left to watch next', () => {
+  const lib = [entry('One', 9, { genres: ['Drama'] })];
+  const results = [{ source: lib[0], items: [item('Three'), item('Other')] }];
+  assert.deepEqual(rank(lib, results, [item('Three')]).anime.map((i) => i.id), ['Other']);
+});
+
+test('short specials are extras unless they end the series', () => {
+  const part = (id, format, total, extra = false) => ({ ...item(id, { format, total }), extra });
+  const marked = markExtras([part('S1', 'TV', 12), part('OVA', 'OVA', 2), part('S2', 'TV', 12), part('Side', 'TV', 12, true), part('Finale', 'Special', 1)]);
+  assert.deepEqual(marked.filter((p) => p.extra).map((p) => p.id), ['OVA', 'Side']);
+  assert.ok(!markExtras([part('A', 'OVA', 1), part('B', 'OVA', 1)]).some((p) => p.extra));
 });
 
 test('only finished titles that were not disliked drive recommendations', () => {
@@ -107,6 +129,21 @@ test('surprise respects its filters and avoids repeating itself', () => {
   assert.equal(surprise(pools, { kind: 'book' }), null);
 });
 
+test('release years', () => {
+  assert.deepEqual(yearRange('2012'), [2012, 2012]);
+  assert.deepEqual(yearRange('2010-2019'), [2010, 2019]);
+  assert.equal(yearRange(''), null);
+  const list = [
+    entry('A', 8, { year: 2012 }), entry('B', 8, { year: 2012 }), entry('C', 8, { year: 2024, kind: 'book' }),
+    entry('D', 8, { year: null }), entry('E', null, { status: 'want', year: 2020 }),
+  ];
+  const all = yearStats(list);
+  assert.deepEqual(all.years, [{ year: 2024, count: 1 }, { year: 2012, count: 2 }]);
+  assert.deepEqual([all.top, all.unknown], [{ year: 2010, count: 2 }, 1]);
+  assert.deepEqual(yearStats(list, 'book').years, [{ year: 2024, count: 1 }]);
+  assert.equal(yearStats([]).top, null);
+});
+
 test('stats count finished titles only', () => {
   const s = stats([
     entry('A', 8, { genres: ['Drama', 'Action'] }), entry('B', 6, { genres: ['Drama'] }),
@@ -150,6 +187,36 @@ test('film running times are read from the infobox', () => {
   assert.equal(runtimeFrom(box('')), null);
   assert.equal(runtimeFrom('{{Infobox film}}'), null);
   assert.deepEqual([169, 120, 45].map(duration), ['2 h 49 min', '2 h', '45 min']);
+});
+
+test('watch next follows the last part begun and skips extras', () => {
+  const parts = [item('1'), item('OVA', { extra: true }), item('2'), item('3')];
+  const next = (seen, after) => nextPart(parts, (p) => seen[p.id], after)?.id;
+  assert.equal(next({}), '1');
+  assert.equal(next({ 1: 'done' }), '2');
+  assert.equal(next({ 1: 'doing' }), '2');
+  assert.equal(next({ 1: 'done', 2: 'want' }), '2');
+  assert.equal(next({ 1: 'done', 2: 'no' }), '3');
+  assert.equal(next({ 2: 'done' }), '3'); // an earlier part skipped on purpose is not nagged about
+  assert.equal(next({ 3: 'done' }), undefined);
+  assert.equal(next({}, 0), '2');
+});
+
+test('entries of one set are bundled, the rest stay single', () => {
+  const set = { id: 's' };
+  const groups = bundle([item('A'), item('X'), item('B')], (e) => (e.id === 'X' ? undefined : set));
+  assert.deepEqual(groups.map((g) => g.entries.map((e) => e.id)), [['A', 'B'], ['X']]);
+});
+
+test('episode numbers map to seasons', () => {
+  assert.deepEqual(seasonAt([7, 13], 8), { season: 2, episode: 1 });
+  assert.equal(seasonAt([7, 13], 21), null);
+});
+
+test('a full release date beats a bare year', () => {
+  assert.equal(releaseDate(['2003-01-01', '2003-11-05']), '2003-11-05');
+  assert.equal(releaseDate(['2004-02-01', '2003-01-01']), '2003-99-99');
+  assert.equal(releaseDate([]), '9999-99-99');
 });
 
 test('backups round-trip and bad data is rejected or cleaned', () => {

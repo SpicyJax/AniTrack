@@ -40,7 +40,7 @@ button { cursor: pointer; }
 .btn.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .chip[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; margin: .6rem 0; }
-.row select { flex: 1; min-width: 0; }
+.row select { flex: 1 1 8.5rem; min-width: 0; }
 .kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
 .pairs { display: grid; grid-template-columns: 1fr 1fr; }
 .kinds { gap: .35rem; }
@@ -127,6 +127,12 @@ a { color: var(--accent); }
 .poster { position: relative; flex: 0 0 7rem; align-self: start; padding: 0; border: 0; background: none; color: inherit; }
 .play { position: absolute; left: 5px; right: 0; bottom: 0; padding: .45rem .25rem; background: rgb(20 24 28 / .85); color: #fff; font-size: .85rem; font-weight: 700; text-align: center; border-radius: 0 0 .4rem 2px; }
 .video { display: block; width: 100%; aspect-ratio: 16/9; border: 0; border-radius: .5rem; background: #000; }
+
+.up li { border: 2px solid var(--accent); border-radius: .5rem; padding: .5rem; }
+.stack { display: block; position: relative; margin: 0 .5rem .4rem 0; }
+.stack::before, .stack::after { content: ''; position: absolute; inset: .4rem -.5rem -.4rem .5rem; border: 1px solid var(--soft); border-radius: .4rem; background: var(--line); }
+.stack::after { inset: .2rem -.25rem -.2rem .25rem; }
+.stack .cover { z-index: 1; }
 
 /* One measure per chart, so one colour. Every bar carries its own number. */
 .tiles { display: flex; gap: 2.5rem; margin: 1rem 0; }
