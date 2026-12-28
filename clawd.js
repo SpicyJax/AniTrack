@@ -5,9 +5,11 @@
 const px = (colour, ...boxes) => `<path fill="${colour}" d="${boxes.map((b) => { const [x, y, w, h] = b.split(' '); return `M${x} ${y}h${w}v${h}h-${w}z`; }).join('')}"/>`;
 const SKIN = '#d97757', INK = '#1a1210', BLACK = '#23262f', WHITE = '#f4f7fb', STEEL = '#dfe5ea', GREY = '#8b95a1', RED = '#e0342f', YELLOW = '#ffd23f';
 
-// The Hidden Leaf symbol, traced from Naruto's own headband. Too fine for the grid, so drawn as a line.
-const LEAF = `<path transform="translate(24 16.500) scale(.034) translate(-335 -162)" shape-rendering="geometricPrecision" fill="none" stroke="#2b3038" stroke-width="19"
+// The Hidden Leaf symbol, traced from Naruto's own headband and mirrored. Too fine for the grid, so drawn as a line.
+const leaf = (colour, x, y) => `<path transform="translate(${x} ${y}) scale(-.026 .026) translate(-335 -162)" shape-rendering="geometricPrecision" fill="none" stroke="${colour}" stroke-width="19"
   d="M443 73L401 110C380 76 325 72 290 102C272 118 266 135 258 160L228 240C290 250 340 252 368 226C400 196 396 142 358 126C325 114 298 138 302 166C306 194 340 200 350 178M254 178L288 240"/>`;
+// Light catching the lower edge of a grey groove makes it look cut into the metal.
+const LEAF = leaf('#f1f5f8', 24.25, 16.8) + leaf('#87919c', 24, 16.5);
 
 // `front` goes over the face, `prop` in the hand on the right.
 const COSTUMES = {
