@@ -37,7 +37,7 @@ const plain = (html) =>
 /* ---------- AniList ---------- */
 
 const MEDIA = `id type format isAdult title{romaji english} description genres averageScore
-  startDate{year month day} status coverImage{large} siteUrl episodes chapters nextAiringEpisode{episode} trailer{id site} duration`;
+  startDate{year month day} status coverImage{large} bannerImage siteUrl episodes chapters nextAiringEpisode{episode} trailer{id site} duration`;
 const FORMATS = {
   TV: 'TV', TV_SHORT: 'TV short', MOVIE: 'Movie', SPECIAL: 'Special', OVA: 'OVA', ONA: 'Web series',
   MANGA: 'Manga', NOVEL: 'Light novel', ONE_SHOT: 'One-shot',
@@ -71,6 +71,7 @@ const extras = (m) => ({
   out: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : null,
   minutes: m.format === 'MOVIE' ? m.duration || null : null,
   each: m.duration || null, // minutes per episode
+  banner: m.bannerImage || '',
   trailer: m.trailer?.site === 'youtube' && /^[\w-]{6,20}$/.test(m.trailer.id) ? m.trailer.id : '',
 });
 
@@ -278,9 +279,15 @@ async function tvByGenre(genres) {
     .slice(0, 10);
 }
 
+// Some originals are 4K, which is slow on a phone, so the smallest one is used.
+const wideImage = (images) => (images || [])
+  .filter((i) => i.type === 'background')
+  .map((i) => i.resolutions.original)
+  .sort((a, b) => a.width - b.width)[0]?.url || '';
+
 async function tvInfo(item) {
   const path = item.id.startsWith('tvmaze:')
-    ? `/shows/${item.id.split(':')[1]}?embed=episodes`
+    ? `/shows/${item.id.split(':')[1]}?embed[]=episodes&embed[]=images`
     : `/singlesearch/shows?${new URLSearchParams({ q: item.title, embed: 'episodes' })}`;
   const s = await getJson(TVMAZE + path);
   if (norm(s.name) !== norm(item.title)) return {}; // the search settled for another show
@@ -298,6 +305,7 @@ async function tvInfo(item) {
     seasons: Object.values(seasons),
     seasonYears: Object.values(years),
     each: s.averageRuntime || s.runtime || null,
+    banner: wideImage(s._embedded.images),
   };
 }
 
@@ -426,7 +434,7 @@ export async function loadInfo(item) {
   if (item.kind === 'tv') return tvInfo(item);
   if (item.kind === 'movie') return { minutes: runtimeFrom(await infobox(item)) };
   if (item.id.startsWith('anilist:')) {
-    const data = await anilist('query($id:Int){Media(id:$id){type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration}}', { id: Number(item.id.split(':')[1]) });
+    const data = await anilist('query($id:Int){Media(id:$id){type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration bannerImage}}', { id: Number(item.id.split(':')[1]) });
     return extras(data.Media);
   }
   return item.id.startsWith('openlibrary:') && !item.synopsis ? { synopsis: await bookSynopsis(item) } : {};
@@ -451,7 +459,7 @@ async function bookPages(item) {
 // to 50 titles at once; the other catalogs take one title at a time.
 export async function loadLengths(items) {
   if (items[0].id.startsWith('anilist:')) {
-    const data = await anilist('query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration}}}', { ids: items.map((i) => Number(i.id.split(':')[1])) });
+    const data = await anilist('query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration bannerImage}}}', { ids: items.map((i) => Number(i.id.split(':')[1])) });
     return new Map(data.Page.media.map((m) => [`anilist:${m.id}`, extras(m)]));
   }
   const [item] = items;

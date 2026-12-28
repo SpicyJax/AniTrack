@@ -371,6 +371,7 @@ export function readBackup(json) {
       format: text(e.format, 50),
       year: Number.isInteger(e.year) ? e.year : null,
       cover: link(e.cover),
+      banner: typeof e.banner === 'string' ? link(e.banner) : undefined,
       url: link(e.url),
       wiki: text(e.wiki, 500),
       set: text(e.set, 100),
