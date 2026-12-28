@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, byGenre, stats, completion, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, byGenre, stats, completion, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, authorsFrom, recurring, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -167,6 +167,28 @@ test('film cast comes from the infobox', () => {
   assert.deepEqual(starsFrom(box), [{ page: 'Keanu Reeves', name: 'Keanu Reeves' }, { page: 'Jang Hye-jin (actress)', name: 'Jang Hye-jin' }]);
   assert.deepEqual(starsFrom('| starring = [[A]], [[B]]\n| music = [[C]]').map((s) => s.name), ['A', 'B']);
   assert.deepEqual(starsFrom('| music = [[C]]'), []);
+});
+
+test('book authors come from the infobox, linked or not', () => {
+  assert.deepEqual(authorsFrom('| author = {{unbulleted list|[[Terry Pratchett]]|[[Neil Gaiman]]}}\n| genre = [[Fantasy]]').map((a) => a.name), ['Terry Pratchett', 'Neil Gaiman']);
+  assert.deepEqual(authorsFrom('| author = Jane Roe and John Doe<ref>x</ref>\n| genre = Y'), [{ page: '', name: 'Jane Roe' }, { page: '', name: 'John Doe' }]);
+  assert.deepEqual(authorsFrom('| author = {{ubl|Jane Roe|John Doe}}\n| genre = Y').map((a) => a.name), ['Jane Roe', 'John Doe']);
+  assert.deepEqual(authorsFrom('| author = \n| genre = Y'), []);
+});
+
+test('recurring people: seasons of one story count once', () => {
+  const who = (name, ...ids) => ({ name, image: '', url: '', roles: ids.map((id) => ({ id, name: String(id) })) });
+  const cast = {
+    S1: [who('Kaji', 1), who('Ono', 9)], S2: [who('Kaji', 1), who('Kaji', 2)], Film: [who('Kaji', 2)], Other: [who('Kaji', 3), who('Miyano', 4)], Late: [who('Miyano', 5)],
+  };
+  const list = Object.keys(cast).map((id, i) => entry(id, 8, { year: 2010 + i }));
+  const [first, second, ...rest] = recurring(list.reverse(), (e) => cast[e.id]);
+  assert.deepEqual([first.name, first.stories.map((e) => e.id), first.titles.length], ['Kaji', ['S1', 'Other'], 4]);
+  assert.deepEqual([second.name, second.stories.length], ['Miyano', 2]);
+  assert.deepEqual(rest, []);
+  // Without character ids every title counts, and the spelling of initials does not matter.
+  const books = recurring([entry('A'), entry('B')], (e) => [who(e.id === 'A' ? 'J.R.R. Tolkien' : 'J. R. R. Tolkien')]);
+  assert.equal(books[0].stories.length, 2);
 });
 
 test('my list filters', () => {

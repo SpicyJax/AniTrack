@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
 //   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
 // Wikipedia's "more like this" search links the kinds together.
-import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, onePerCharacter, norm, baseTitle, identity, yearRange, markExtras, volumesFrom } from './core.js';
+import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, authorsFrom, onePerCharacter, norm, baseTitle, identity, yearRange, markExtras, volumesFrom } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -441,13 +441,16 @@ export async function loadInfo(item) {
   return item.id.startsWith('openlibrary:') && !item.synopsis ? { synopsis: await bookSynopsis(item) } : {};
 }
 
-async function infobox(item) {
+const infobox = async (item) => (await infoboxes([item])).get(item.id) || '';
+
+// Up to 50 articles' opening wikitext, as a Map of id -> text.
+async function infoboxes(items) {
   const params = new URLSearchParams({
     action: 'query', format: 'json', formatversion: '2', origin: '*',
-    pageids: item.id.split(':')[1], prop: 'revisions', rvprop: 'content', rvslots: 'main', rvsection: '0',
+    pageids: items.map((i) => i.id.split(':')[1]).join('|'), prop: 'revisions', rvprop: 'content', rvslots: 'main', rvsection: '0',
   });
   const body = await wikiJson(`https://en.wikipedia.org/w/api.php?${params}`);
-  return body.query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content || '';
+  return new Map((body.query?.pages || []).map((p) => [`wiki:${p.pageid}`, p.revisions?.[0]?.slots?.main?.content || '']));
 }
 
 async function bookPages(item) {
@@ -697,8 +700,56 @@ export async function loadCast(item) {
   const photos = new Map(stars.length ? (await articles(stars.map((s) => s.page))).map((p) => [p.title, p.thumbnail?.source]) : []);
   return {
     heading: 'Cast',
-    people: stars.map(({ page, name }) => ({ name, role: '', image: photos.get(page) || '', url: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.replace(/ /g, '_'))}` })),
+    people: stars.map(({ page, name }) => ({ name, role: '', image: photos.get(page) || '', url: articleOf(page) })),
   };
+}
+const articleOf = (page) => (page ? `https://en.wikipedia.org/wiki/${encodeURIComponent(page.replace(/ /g, '_'))}` : '');
+
+// Titles that loadPeople can take in one request: same kind, same catalog.
+export const peopleBatch = (items) => {
+  const from = (i) => i.kind + i.id.split(':')[0];
+  return items.filter((i) => from(i) === from(items[0])).slice(0, { anilist: 25, tvmaze: 1 }[items[0].id.split(':')[0]] || 40);
+};
+
+// Who Stats counts in each title, as a Map of id -> [{ name, image, url, roles: [{ id, name }] }]:
+// voice actors for anime, actors for TV and movies, authors for manga and books.
+// `id` is there only for anime, where it tells another season from another show.
+export async function loadPeople(items) {
+  const [{ id, kind }] = items;
+  const numbers = items.map((i) => Number(i.id.split(':')[1]));
+  const who = (p, roles = []) => ({ name: p.name.full, image: p.image?.medium || '', url: p.siteUrl, roles });
+  const person = 'name{full} image{medium} siteUrl';
+  if (id.startsWith('anilist:')) {
+    const wanted = kind === 'anime'
+      ? `characters(sort:[ROLE,RELEVANCE,ID],perPage:25){edges{node{id name{full}} voiceActors(language:JAPANESE){${person}}}}`
+      : `staff(sort:[RELEVANCE,ID],perPage:12){edges{role node{${person}}}}`;
+    const { Page } = await anilist(`query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id ${wanted}}}}`, { ids: numbers });
+    return new Map(Page.media.map((m) => [`anilist:${m.id}`, kind === 'anime'
+      ? m.characters.edges.filter((e) => e.voiceActors?.length).map((e) => who(e.voiceActors[0], [{ id: e.node.id, name: e.node.name.full }]))
+      // Not the assistants, editors and translators.
+      : m.staff.edges.filter((e) => /^(original )?(story|art|story & art|creator)\s*(\(|$)/i.test(e.role)).map((e) => who(e.node))]));
+  }
+  if (id.startsWith('tvmaze:')) {
+    const cast = await getJson(`${TVMAZE}/shows/${numbers[0]}/cast`);
+    return new Map([[id, cast.slice(0, 30).map((c) => ({ name: c.person.name, image: c.person.image?.medium || '', url: c.person.url, roles: c.character?.name ? [{ name: c.character.name }] : [] }))]]);
+  }
+  if (id.startsWith('openlibrary:')) {
+    const keys = items.map((i) => `"/works/${i.id.split(':')[1]}"`).join(' OR ');
+    const { docs } = await getJson(`https://openlibrary.org/search.json?${new URLSearchParams({ q: `key:(${keys})`, fields: 'key,author_name,author_key', limit: '50' })}`);
+    return new Map(docs.map((d) => [`openlibrary:${d.key.split('/').pop()}`, (d.author_name || []).slice(0, 4).map((name, i) => ({
+      name, roles: [],
+      image: d.author_key?.[i] ? `https://covers.openlibrary.org/a/olid/${d.author_key[i]}-M.jpg?default=false` : '',
+      url: d.author_key?.[i] ? `https://openlibrary.org/authors/${d.author_key[i]}` : '',
+    }))]));
+  }
+  const people = kind === 'book' ? authorsFrom : starsFrom;
+  return new Map([...await infoboxes(items)].map(([key, text]) => [key, people(text).slice(0, 20).map(({ page, name }) => ({ name, image: '', url: articleOf(page), roles: [] }))]));
+}
+
+// Photos of people known only by their Wikipedia article, as a Map of url -> picture.
+export async function loadPhotos(urls) {
+  const pages = await articles(urls.map((u) => decodeURIComponent(u.split('/wiki/')[1]).replace(/_/g, ' ')));
+  return new Map(pages.map((p) => [articleOf(p.title), p.thumbnail?.source || '']));
 }
 
 // What else someone from loadCast has done: [{ item, role }], best known first.

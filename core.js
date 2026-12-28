@@ -256,11 +256,48 @@ export function onePerCharacter(roles) {
   return roles.filter(({ character }) => !seen.has(character) && seen.add(character));
 }
 
+const infoboxField = (wikitext, name) => wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '')
+  .match(new RegExp(`\\|\\s*${name}\\s*=([^]*?)(?=\\n\\s*\\|\\s*\\w+\\s*=|\\n\\}\\}|$)`, 'i'))?.[1] || '';
+
 // The people linked under "starring" in a Wikipedia film infobox, in billing order.
-export function starsFrom(wikitext) {
-  const field = wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '')
-    .match(/\|\s*starring\s*=([^]*?)(?=\n\s*\|\s*\w+\s*=|\n\}\}|$)/i)?.[1] || '';
-  return [...field.matchAll(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g)].map(([, page, name]) => ({ page: page.trim(), name: (name || page).trim() }));
+export function starsFrom(wikitext, name = 'starring') {
+  return [...infoboxField(wikitext, name).matchAll(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g)].map(([, page, name]) => ({ page: page.trim(), name: (name || page).trim() }));
+}
+
+// A book's authors. Those without an article of their own are plain text, with no page.
+export function authorsFrom(wikitext) {
+  const linked = starsFrom(wikitext, 'author');
+  if (linked.length) return linked;
+  return infoboxField(wikitext, 'author').replace(/\{\{[^|{}]*\|?|\}\}|'{2,}/g, '')
+    .split(/<br\s*\/?>|[|\n*,&]|\band\b/i).map((s) => s.trim()).filter((s) => /\p{L}/u.test(s)).map((name) => ({ page: '', name }));
+}
+
+// Who turns up most across the titles: [{ name, image, url, titles, stories }].
+// `peopleIn` gives a title's people as [{ name, image, url, roles: [{ id, name }] }].
+// Someone voicing the same character again is in another season of the same story,
+// so `stories` holds one title for each story and `titles` holds them all.
+export function recurring(entries, peopleIn) {
+  const found = new Map();
+  for (const entry of [...entries].sort((a, b) => (a.year || 9999) - (b.year || 9999))) {
+    for (const { name, image, url, roles } of peopleIn(entry)) {
+      const key = norm(name) || name; // the catalogs share no ids
+      if (!found.has(key)) found.set(key, { name, image, url, titles: [], stories: [], met: new Set() });
+      const who = found.get(key);
+      who.image ||= image;
+      who.url ||= url;
+      if (who.titles.at(-1)?.entry !== entry) who.titles.push({ entry, roles: [] });
+      who.titles.at(-1).roles.push(...roles);
+    }
+  }
+  for (const who of found.values()) {
+    for (const { entry, roles } of who.titles) {
+      const ids = roles.map((r) => r.id).filter(Boolean);
+      if (!ids.some((id) => who.met.has(id))) who.stories.push(entry);
+      for (const id of ids) who.met.add(id);
+    }
+  }
+  return [...found.values()].filter((w) => w.stories.length > 1).map(({ met, ...who }) => who)
+    .sort((a, b) => b.stories.length - a.stories.length || b.titles.length - a.titles.length || a.name.localeCompare(b.name));
 }
 
 /* ---------- Manga volumes, from Wikipedia's chapter lists ---------- */

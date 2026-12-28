@@ -1,5 +1,5 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, byGenre, genreTaste, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, loadVolumes, setsOf } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, byGenre, genreTaste, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, recurring, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadPeople, loadPhotos, peopleBatch, loadEpisodes, loadVolumes, setsOf } from './sources.js';
 import * as store from './store.js';
 import { playfulCat, gift } from './cats.js';
 import { dressedClawd } from './clawd.js';
@@ -1207,6 +1207,127 @@ function timeSection() {
   return box;
 }
 
+/* The people behind the titles: who turns up in more than one. */
+
+const CREWS = {
+  voice: { kinds: ['anime'], name: 'Voice actors', counted: 'Counts anime you’ve finished or are watching. Seasons of the same show count once.' },
+  actor: { kinds: ['tv', 'movie'], name: 'Actors', counted: 'Counts movies and TV shows you’ve finished or are watching.' },
+  author: { kinds: ['manga', 'book'], name: 'Authors', counted: 'Counts manga and books you’ve finished or are reading.' },
+};
+const crews = new Map(); // item id -> { at, people }
+const faces = new Map(); // Wikipedia article -> photo, '' while it is not known
+const begun = (kinds) => [...library.values()].filter((e) => (e.status === 'done' || e.status === 'doing') && kinds.includes(e.kind));
+const storiesOf = (who, crew) => `${who.stories.length} ${crew === 'voice' ? 'anime' : 'titles'}`;
+
+// Looks up the people in every title started, the chosen tab's first, and keeps them on the phone.
+let meeting = false;
+async function gatherPeople(onChange) {
+  if (meeting) return;
+  meeting = true;
+  try {
+    const all = () => begun(Object.values(CREWS).flatMap((c) => c.kinds));
+    await Promise.all(all().filter((e) => !crews.has(e.id)).map(async (e) => {
+      const kept = await store.get('similar', `people:${e.id}`);
+      if (kept) crews.set(e.id, kept);
+    }));
+    onChange();
+    let failures = 0;
+    const tried = new Set();
+    // What was looked up long ago still shows, and is refreshed: a running show gains people.
+    const due = (e) => !tried.has(e.id) && !(Date.now() - crews.get(e.id)?.at < TWO_WEEKS * 6);
+    const first = (e) => (CREWS[state.crew].kinds.includes(e.kind) ? 0 : 1);
+    for (let list; (list = all().filter(due).sort((a, b) => first(a) - first(b))).length && failures < 2;) {
+      const batch = peopleBatch(list);
+      for (const e of batch) tried.add(e.id);
+      try {
+        const found = await loadPeople(batch);
+        const records = batch.map((e) => ({ id: `people:${e.id}`, at: Date.now(), people: found.get(e.id) || [] }));
+        batch.forEach((e, i) => crews.set(e.id, records[i]));
+        await store.put('similar', ...records).catch(() => {});
+        failures = 0;
+        onChange();
+      } catch {
+        failures++;
+      }
+      if (!batch[0].id.startsWith('anilist:')) await new Promise((done) => setTimeout(done, 600));
+    }
+  } finally {
+    meeting = false;
+    onChange();
+  }
+}
+
+let drawPeople = () => {};
+function peopleSection() {
+  state.crew ||= Object.keys(CREWS).find((c) => begun(CREWS[c].kinds).length) || 'voice';
+  let all = false;
+  let drawn = '';
+  const title = h('h2');
+  const tabs = h('div');
+  const counted = h('p', { className: 'soft' });
+  const list = h('div');
+  const note = h('div', { role: 'status' });
+  const start = () => { gatherPeople(() => drawPeople()); drawPeople(); };
+
+  drawPeople = () => {
+    const { kinds, name, counted: words } = CREWS[state.crew];
+    const titles = begun(kinds);
+    const missing = titles.filter((e) => !crews.has(e.id)).length;
+    const everyone = recurring(titles, (e) => crews.get(e.id)?.people || []);
+    const top = everyone.slice(0, all ? 50 : 8).map((p) => ({ ...p, image: p.image || faces.get(p.url) || '' }));
+    const looking = meeting && missing > 0;
+    title.textContent = `Most recurring ${name.toLowerCase()}`;
+    counted.textContent = words;
+    note.replaceChildren(looking ? h('p', { className: 'soft' }, 'Still looking up some titles…')
+      : missing ? problem({ message: `Could not look up ${missing} ${missing === 1 ? 'title' : 'titles'}.` }, start)
+      : !titles.length ? h('p', { className: 'soft' }, 'Nothing started here yet.')
+      : !top.length ? h('p', { className: 'soft' }, 'No one is in more than one of your titles yet.') : '');
+    // Lookups finish one after another. Rows are redrawn only when they change, so a tap is never lost.
+    const now = JSON.stringify([state.crew, all, looking, everyone.length, top.map((p) => [p.name, p.image, p.stories.map((e) => e.id)])]);
+    if (now === drawn) return;
+    drawn = now;
+    tabs.replaceChildren(chips(Object.fromEntries(Object.entries(CREWS).map(([id, c]) => [id, c.name])), state.crew, (id) => { state.crew = id; all = false; drawPeople(); }, 'row kinds', 'People'));
+    list.replaceChildren(
+      h('ul', { className: 'todo crew' }, top.map((p) => crewRow(p, state.crew)), looking ? Array.from({ length: Math.max(0, 8 - top.length) }, emptyRow) : []),
+      everyone.length > 8 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { all = !all; drawPeople(); } }, all ? 'Show fewer people' : 'Show more people')) : '');
+    findFaces(top);
+  };
+  start();
+  return h('section', {}, title, tabs, counted, list, note);
+}
+
+async function findFaces(people) {
+  const urls = people.filter((p) => !p.image && p.url.includes('wikipedia.org/wiki/') && !faces.has(p.url)).map((p) => p.url);
+  if (!urls.length) return;
+  for (const url of urls) faces.set(url, '');
+  try {
+    for (const [url, photo] of await loadPhotos(urls)) faces.set(url, photo);
+    drawPeople();
+  } catch {
+    for (const url of urls) faces.delete(url); // initials stand in; asked again next time
+  }
+}
+
+const emptyRow = () => h('li', { 'aria-hidden': 'true' }, h('span', { className: 'open glow' }, h('span', { className: 'photo' }), h('span', {}, blank(), blank('short'))));
+
+function crewRow(who, crew) {
+  const best = [...who.stories].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+  return h('li', {}, h('button', { className: 'open', onclick: () => openRecurring(who, crew) },
+    portrait(who),
+    h('span', {}, h('span', { className: 'name' }, who.name), h('span', { className: 'meta' }, best.slice(0, 4).map((e) => e.title).join(', ')))),
+    h('span', { className: 'count' }, storiesOf(who, crew)));
+}
+
+function openRecurring(who, crew) {
+  const parts = new Map(who.titles.map(({ entry, roles }) => [entry, [...new Set(roles.map((r) => r.name))].join(', ')]));
+  const seasons = who.titles.length > who.stories.length ? `, ${who.titles.length} counting every season` : '';
+  openSheet(
+    h('h1', { id: 'sheet-title' }, who.name),
+    h('p', { className: 'soft' }, `In ${storiesOf(who, crew)} on your list${seasons}`),
+    who.url && h('p', {}, h('a', { href: who.url, target: '_blank', rel: 'noopener' }, `Read more on ${siteOf(who.url)}`)),
+    cards('grid', [...parts.keys()].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)), (e) => parts.get(e) || [KIND_NAME[e.kind], e.year].filter(Boolean).join(', ')));
+}
+
 // Which release years the finished titles come from.
 function yearChart() {
   const box = h('section');
@@ -1259,6 +1380,7 @@ function showStats() {
           h('td', { className: 'num' }, g.average == null ? '–' : g.average.toFixed(1))))))
       : h('p', {}, 'The titles you’ve finished don’t list any genres.'),
     s.genres.length > 8 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { state.allGenres = !state.allGenres; showStats(); } }, state.allGenres ? 'Show fewer genres' : 'Show all genres')) : '',
+    peopleSection(),
     yearChart(),
     h('h2', {}, 'Your ratings'),
     s.rated
@@ -1315,10 +1437,11 @@ async function rolesFor(who) {
   return roles;
 }
 
+const siteOf = (url) => (url.includes('anilist.co') ? 'AniList' : url.includes('tvmaze.com') ? 'TVmaze' : url.includes('openlibrary.org') ? 'Open Library' : 'Wikipedia');
+
 // Everything else a person has played, or a manga character has appeared in.
 function openPerson(who, from) {
   const body = h('div');
-  const site = who.url.includes('anilist.co') ? 'AniList' : who.url.includes('tvmaze.com') ? 'TVmaze' : 'Wikipedia';
   const show = async () => {
     body.replaceChildren(waiting('Loading', ghosts('grid', 8)));
     try {
@@ -1334,22 +1457,25 @@ function openPerson(who, from) {
   openSheet(
     h('h1', { id: 'sheet-title' }, who.name),
     who.role && !who.url.includes('/character/') && h('p', { className: 'soft' }, `${who.role} in ${from.title}`),
-    h('p', {}, h('a', { href: who.url, target: '_blank', rel: 'noopener' }, `Read more on ${site}`)),
+    h('p', {}, h('a', { href: who.url, target: '_blank', rel: 'noopener' }, `Read more on ${siteOf(who.url)}`)),
     h('h2', {}, who.url.includes('/character/') ? 'Also appears in' : 'Other roles'), body);
   show();
 }
 
-function person(who, from) {
-  const { name, role, image, face } = who;
+function portrait({ name, image, face }) {
   const photo = (src, className) => {
     const img = h('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', className, src });
     img.onerror = () => img.remove();
     return img;
   };
   const initials = name.split(' ').map((w) => w[0]).slice(0, 2).join('');
+  return h('span', { className: 'photo' }, initials, image && photo(image, ''), face && photo(face, 'face'));
+}
+
+function person(who, from) {
+  const { name, role } = who;
   return h('li', {}, h('button', { className: 'open', onclick: () => openPerson(who, from) },
-    h('span', { className: 'photo' }, initials, image && photo(image, ''), face && photo(face, 'face')),
-    h('span', { className: 'name' }, name), role && h('span', { className: 'meta' }, role)));
+    portrait(who), h('span', { className: 'name' }, name), role && h('span', { className: 'meta' }, role)));
 }
 
 function openDetail(item) {
