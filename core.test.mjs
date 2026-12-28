@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, progressText, watched, markParts, nextUnseen, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup, volumesFrom, partGroups } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -231,11 +231,6 @@ test('progress reads naturally and stays in range', () => {
   const tv = (progress) => progressText({ kind: 'tv', progress, total: 20, seasons: [7, 13] });
   assert.equal(tv(7), 'Episode 7 (season 1, episode 7) of 20');
   assert.equal(tv(8), 'Episode 8 (season 2, episode 1) of 20');
-  assert.equal(clampProgress({ total: 24 }, 30), 24);
-  assert.equal(clampProgress({ out: 10 }, 11), 10);
-  assert.equal(clampProgress({}, 500), 500);
-  assert.equal(clampProgress({ total: 24 }, -1), 0);
-  assert.equal(clampProgress({ total: 24 }, NaN), 0);
 });
 
 test('release dates sort oldest first, with unknown dates last', () => {
@@ -296,4 +291,43 @@ test('backups round-trip and bad data is rejected or cleaned', () => {
   const [dirty] = readBackup(writeBackup([entry('A', 99, { url: 'javascript:alert(1)' }), { junk: true }]));
   assert.equal(dirty.rating, null);
   assert.equal(dirty.url, '');
+});
+
+const volume = (n, year, chapters, title = '') => `{{Graphic novel list
+| VolumeNumber = ${n}
+| OriginalRelDate = March 3, ${year}<ref name="a">{{cite web|title=x}}</ref>
+| ChapterList =
+${chapters}
+| LicensedTitle = ${title}
+}}`;
+
+test('manga volumes are read from the ways Wikipedia writes them', () => {
+  const text = [
+    volume(1, 2000, '{{Numbered list|start=1\n|{{nihongo|"Start"|始|{{nowrap|Hajime}}}}\n|"[[Moon|The Moon]]"\n}}', 'First'),
+    volume(2, 2001, '* 003–004. {{Nihongo|"Two Parts (1–2)"|二}}\n* 4.5. "Half"\n* Bonus. "Extra"'),
+    volume(3, 2002, '#<li value="5">{{nihongo-s|"Five"|五}}</li>\n#"Six"'),
+  ].join('\n') + '\n==Not in volumes==\n* 7. "Seven"\n* 2019. "Not a chapter"';
+  const volumes = volumesFrom(text, { year: 1999 });
+  assert.deepEqual(volumes.map((v) => [v.name, v.title, v.names]), [
+    ['Volume 1', 'First', { 1: 'Start', 2: 'The Moon' }],
+    ['Volume 2', '', { 3: 'Two Parts (1–2)', 4: 'Two Parts (1–2)' }],
+    ['Volume 3', '', { 5: 'Five', 6: 'Six' }],
+    ['Newest chapters', 'not in a volume yet', { 7: 'Seven' }],
+  ]);
+});
+
+test('a sequel or a list that does not fit gets no names', () => {
+  const both = volume(1, 2001, '* 1. "Old"') + volume(1, 2014, '* 1. "New"');
+  assert.equal(volumesFrom(both, { year: 2014 })[0].names[1], 'New');
+  assert.deepEqual(volumesFrom(both, { year: 1980 }), []);
+  assert.deepEqual(volumesFrom(volume(1, 2001, '* 1. "One"'), { year: 2001, total: 90 }), []);
+  assert.deepEqual(volumesFrom(volume(1, 2001, '* "A"\n* "B"'), { year: 2001, total: 3 }), []);
+  assert.deepEqual(volumesFrom(volume(1, 2001, '* "A"\n* "B"'), { year: 2001, total: 2 })[0].names, { 1: 'A', 2: 'B' });
+});
+
+test('chapters outside the known volumes still get a group', () => {
+  const groups = partGroups([{ name: 'Volume 1', from: 3, to: 5 }], 40, 'Chapter');
+  assert.deepEqual(groups.map((g) => [g.name, g.from, g.to]), [['Chapters 1 to 2', 1, 2], ['Volume 1', 3, 5], ['Chapters 6 to 30', 6, 30], ['Chapters 31 to 40', 31, 40]]);
+  assert.equal(partGroups([{ name: 'Volume 1', from: 1, to: 5 }], null, 'Chapter').length, 1);
+  assert.equal(partGroups([], 12, 'Episode')[0].name, 'All episodes');
 });

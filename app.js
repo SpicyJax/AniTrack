@@ -1,5 +1,5 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, watched, markParts, nextUnseen, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, setsOf } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, loadVolumes, setsOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -413,12 +413,13 @@ function cover(item) {
 const TABS = { ...KINDS, tv: 'TV' }; // short enough for a row of buttons
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
 
-// Titles in view grow and stay that way until others take over. In a grid that is
-// the whole row in the middle, as there is no telling which column is being read.
-// In a sideways row it is one title: the first at the start, the last at the end.
+// The title in the middle of a sideways row grows, and so does the middle row of a
+// grid. style.css ties that to the scrolling itself; this is for a mouse, where the
+// title pointed at grows, and for browsers that cannot do it in CSS.
 let popped = [];
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const mouse = matchMedia('(hover: hover)');
+const smooth = CSS.supports('animation-timeline: view()');
 function pop(els) {
   if (calm.matches) return;
   for (const el of popped) if (!els.includes(el)) el.classList.remove('popped');
@@ -430,31 +431,17 @@ document.addEventListener('pointerover', (e) => {
   if (el) pop([el]);
 });
 function popInView(target) {
-  const page = target === document;
-  const el = page ? document.documentElement : target;
-  const box = page ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : el.getBoundingClientRect();
-  let list = el.matches('.rail') && el;
-  let row;
-  if (!list) {
-    // Near the end of the page the line moves down, so the last rows get their turn.
-    const left = Math.min(1, (el.scrollHeight - el.clientHeight - el.scrollTop) / (box.height / 2));
-    const y = box.top + box.height * (0.5 + 0.35 * (1 - left));
-    // With an even number of columns the exact middle is a gap, so look just beside it too.
-    row = [0, 24].map((aside) => document.elementFromPoint(box.left + box.width / 2 - aside, y)?.closest('.card')).find(Boolean);
-    list = row?.parentElement;
-  }
-  if (!list) return;
-  const all = [...list.querySelectorAll('.card:not([hidden])')];
-  if (!list.matches('.rail')) return pop(all.filter((c) => c.offsetTop === row.offsetTop));
-  if (!all.length) return;
-  const r = list.getBoundingClientRect();
-  const x = r.left + 60 + (r.width - 120) * (list.scrollLeft / Math.max(1, list.scrollWidth - list.clientWidth));
-  const off = (c) => { const b = c.getBoundingClientRect(); return Math.abs(b.left + b.width / 2 - x); };
-  pop([all.reduce((a, b) => (off(b) < off(a) ? b : a))]);
+  const el = target === document ? document.documentElement : target;
+  const box = target === document ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : el.getBoundingClientRect();
+  const rail = el.matches('.rail');
+  const off = (c) => { const b = c.getBoundingClientRect(); return rail ? Math.abs(b.left + b.width / 2 - box.left - box.width / 2) : Math.abs(b.top + b.height / 2 - box.top - box.height / 2); };
+  const all = [...el.querySelectorAll(rail ? '.card' : '.grid .card')].filter((c) => c.offsetParent);
+  const least = Math.min(...all.map(off));
+  if (all.length) pop(all.filter((c) => off(c) < least + 2));
 }
 let popping = 0;
 document.addEventListener('scroll', ({ target }) => {
-  if (mouse.matches || popping) return;
+  if (smooth || mouse.matches || popping) return;
   popping = requestAnimationFrame(() => { popping = 0; popInView(target); });
 }, { capture: true, passive: true });
 
@@ -763,14 +750,6 @@ async function restore(input) {
 /* ---------- Progress ---------- */
 
 // Moves an entry to episode or chapter `n`; reaching the final one finishes it.
-async function moveTo(entry, n) {
-  const progress = clampProgress(entry, n);
-  const finished = progress > 0 && progress === entry.total;
-  const saved = await save(entry, { progress, seen: undefined, ...(finished && { status: 'done' }) });
-  if (saved && finished) toast(`Finished ${entry.title}`, 'Rate it', () => openDetail(entry));
-  return saved;
-}
-
 // Keeps what loadInfo learned without moving the title to the top of the list.
 async function keepInfo(item, info) {
   const entry = library.get(item.id);
@@ -783,8 +762,10 @@ async function keepInfo(item, info) {
 }
 
 // Ticks episodes or chapters on or off, one or many.
-async function tick(item, numbers, on) {
-  const entry = entryFor(item) || { ...item, status: 'want', progress: 0 };
+async function tick(item, numbers, on, last) {
+  const entry = { ...(entryFor(item) || { ...item, status: 'want', progress: 0 }) };
+  // A finished title still being released has no total to count back from.
+  if (last && entry.status === 'done' && !(entry.total ?? entry.out)) entry.progress = Math.max(last, entry.progress || 0);
   const changes = markParts(entry, numbers, on);
   const finished = changes.progress > 0 && changes.progress === entry.total;
   const saved = await save(item, { ...changes, status: finished ? 'done' : 'doing' });
@@ -792,17 +773,38 @@ async function tick(item, numbers, on) {
   return saved;
 }
 
-async function namesFor(item, from, to) {
-  const id = `episodes:${item.id}:${from}`;
+async function partsFor(item, from, to) {
+  const id = `parts:${item.id}:${from}`;
   const kept = await store.get('similar', id);
-  if (kept?.to === to && Date.now() - kept.at < TWO_WEEKS) return kept.names;
-  const names = await loadEpisodes(item, from, to);
-  await store.put('similar', { id, to, at: Date.now(), names }).catch(() => {});
-  return names;
+  if (kept?.to === to && Date.now() - kept.at < TWO_WEEKS) return kept.parts;
+  const parts = await loadEpisodes(item, from, to);
+  await store.put('similar', { id, to, at: Date.now(), parts }).catch(() => {});
+  return parts;
 }
 
-// Seasons of a show, or one list of episodes or chapters, each opening to tick them off.
-function episodeList(item, changed) {
+async function volumesFor(item) {
+  const id = `volumes:${item.id}`;
+  const kept = await store.get('similar', id);
+  if (kept && kept.total === item.total && Date.now() - kept.at < TWO_WEEKS) return kept.volumes;
+  const volumes = await loadVolumes(item);
+  await store.put('similar', { id, total: item.total, at: Date.now(), volumes }).catch(() => {});
+  return volumes;
+}
+
+// A description, two lines until tapped.
+function blurb(text) {
+  const el = h('button', { className: 'blurb', 'aria-expanded': 'false', onclick: () => el.setAttribute('aria-expanded', String(el.classList.toggle('open'))) }, text);
+  return el;
+}
+
+// How far the boxes go when nobody knows the final count: a little past where you are.
+const boxesTo = (item, last = 0) => {
+  const at = entryFor(item)?.progress || 0;
+  return item.upcoming || at < last ? 0 : Math.ceil((at + 1) / 25) * 25;
+};
+
+// Seasons of a show, volumes, or groups of 25, each opening to a box per episode or chapter.
+function episodeList(item, changed, volumes = []) {
   const unit = UNITS[item.kind];
   const word = unit.toLowerCase();
   const past = item.kind === 'manga' ? 'read' : 'watched';
@@ -811,17 +813,18 @@ function episodeList(item, changed) {
   if (item.kind === 'tv') {
     let from = 1;
     item.seasons?.forEach((n, i) => { groups.push({ name: `Season ${i + 1}`, year: item.seasonYears?.[i], from, to: from + n - 1 }); from += n; });
-  } else if (total > 1) {
-    for (let from = 1; from <= total; from += 100) groups.push({ name: total > 100 ? `${unit}s ${from} to ${Math.min(total, from + 99)}` : `All ${word}s`, from, to: Math.min(total, from + 99) });
+  } else if (total !== 1) {
+    groups.push(...partGroups(volumes, total || boxesTo(item, volumes.at(-1)?.to), unit));
   }
   if (!groups.length) return null;
-  const painters = groups.map(({ name, year, from, to }) => {
+  const last = volumes.at(-1)?.to;
+  const painters = groups.map(({ name, title, about, names, year, from, to }) => {
     const numbers = Array.from({ length: to - from + 1 }, (_, i) => from + i);
     const meta = h('span', { className: 'meta' });
     const all = h('button', { className: 'btn' });
     const boxes = [];
     const mark = async (list, on) => {
-      const saved = await tick(item, list, on);
+      const saved = await tick(item, list, on, last);
       changed();
       return saved;
     };
@@ -836,35 +839,88 @@ function episodeList(item, changed) {
         } });
         return { n, box, title, row: h('li', {}, h('label', {}, box, h('span', {}, `${item.kind === 'tv' ? n - from + 1 : n}`), title)) };
       }));
-      for (const b of boxes) b.title.textContent = item.kind === 'manga' ? unit : '…';
-      el.append(all, h('ol', { className: 'episodes' }, boxes.map((b) => b.row)));
+      for (const b of boxes) b.title.textContent = item.kind === 'manga' ? names?.[b.n] || unit : '…';
+      el.append(about ? blurb(about) : '', all, h('ol', { className: 'episodes' }, boxes.map((b) => b.row)));
       if (item.kind === 'manga') return;
-      const name = (names) => { for (const b of boxes) b.title.textContent = names[b.n] || unit; };
-      namesFor(item, from, to).then(name, () => { name({}); all.after(h('p', { className: 'soft' }, 'Could not load the names right now. You can still tick these off.')); });
+      const show = (parts) => {
+        for (const b of boxes) {
+          b.title.textContent = parts[b.n]?.name || unit;
+          if (parts[b.n]?.about) b.row.append(blurb(parts[b.n].about));
+        }
+      };
+      partsFor(item, from, to).then(show, () => { show({}); all.after(h('p', { className: 'soft' }, 'Could not load the names right now. You can still tick these off.')); });
     };
     const el = h('details', { ontoggle: () => { if (el.open && !boxes.length) { fill(); paint(); } } },
       h('summary', {}, h('span', { className: 'name' }, name), meta));
     const paint = () => {
       const entry = entryFor(item);
-      const seen = entry ? watched(entry) : new Set();
+      const seen = !entry ? new Set() : entry.status === 'done' && !total && last ? new Set(numbers) : watched(entry);
       const done = numbers.filter((n) => seen.has(n)).length;
-      meta.textContent = [year, `${numbers.length} ${word}${numbers.length === 1 ? '' : 's'}`, done === numbers.length ? `all ${past}` : `${done} ${past}`].filter(Boolean).join(', ');
-      for (const b of boxes) b.box.checked = seen.has(b.n);
+      meta.textContent = [title, year, `${numbers.length} ${word}${numbers.length === 1 ? '' : 's'}`, done === numbers.length ? `all ${past}` : `${done} ${past}`].filter(Boolean).join(', ');
+      const next = entry?.status === 'doing' && nextUnseen(entry);
+      for (const b of boxes) { b.box.checked = seen.has(b.n); b.row.classList.toggle('next', b.n === next); }
       const on = done < numbers.length;
       all.textContent = on ? `Mark all as ${past}` : `Mark all as not ${past}`;
       all.onclick = () => mark(numbers, on);
     };
-    return { el, paint };
+    const find = (n) => { el.hidden = false; el.open = true; if (!boxes.length) { fill(); paint(); } return boxes[n - from].row; };
+    return { el, paint, find, from, to };
   });
-  return { els: painters.map((p) => p.el), paint: () => painters.forEach((p) => p.paint()) };
+  const els = painters.map((p) => p.el);
+  if (item.kind !== 'tv' && els.length > 12) {
+    // Long series start around the part being watched or read.
+    const entry = entryFor(item);
+    const at = Math.max(0, groups.findIndex((g) => g.to >= (entry && entry.status !== 'done' ? nextUnseen(entry) : 1)) - 1);
+    els.forEach((el, i) => { el.hidden = i < at || i >= at + 10; });
+    const all = h('button', { className: 'btn', onclick: () => { els.forEach((el) => { el.hidden = false; }); all.remove(); painters[0].el.querySelector('summary').focus(); } }, volumes.length ? 'Show all volumes' : `Show all ${word}s`);
+    els.push(all);
+  }
+  return {
+    els,
+    paint: () => painters.forEach((p) => p.paint()),
+    // The box of one part, with its group opened.
+    find: (n) => painters.find((p) => n >= p.from && n <= p.to)?.find(n),
+  };
 }
 
-// Ten stars; tapping the current one again clears it.
+// Ten stars; tapping the current one again clears it, sliding across them follows the pointer.
 function stars(rating, pick) {
-  return h('div', {},
-    h('div', { className: 'stars', role: 'group', 'aria-label': 'Rating out of 10' }, Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
-      h('button', { className: n <= (rating || 0) ? 'on' : '', 'aria-label': `${n} out of 10`, 'aria-pressed': String(n === rating), onclick: () => pick(n) }, n <= (rating || 0) ? '★' : '☆'))),
-    h('p', { className: 'result' }, rating ? h('b', {}, `${rating}/10`) : h('span', { className: 'soft' }, 'Tap a star to rate it')));
+  let held = 0, slid = false, value = rating || 0;
+  const buttons = Array.from({ length: 10 }, (_, i) => i + 1).map((n) =>
+    h('button', { 'aria-label': `${n} out of 10`, 'aria-pressed': String(n === rating), onclick: () => slid || pick(n) }));
+  const result = h('p', { className: 'result' });
+  const paint = (now) => {
+    value = now;
+    buttons.forEach((b, i) => { b.className = i < now ? 'on' : ''; b.textContent = i < now ? '★' : '☆'; });
+    result.replaceChildren(now ? h('b', {}, `${now}/10`) : h('span', { className: 'soft' }, 'Tap or slide across the stars to rate it'));
+  };
+  const at = (e) => {
+    const box = row.getBoundingClientRect();
+    return Math.min(10, Math.max(1, Math.ceil(((e.clientX - box.left) / box.width) * 10)));
+  };
+  const row = h('div', {
+    className: 'stars', role: 'group', 'aria-label': 'Rating out of 10',
+    onpointerdown: (e) => {
+      slid = false;
+      held = e.isPrimary && e.button === 0 ? at(e) : 0;
+      if (held) e.target.setPointerCapture(e.pointerId); // keep following when the pointer drifts off the row
+    },
+    onpointermove: (e) => {
+      if (!held || !e.buttons) return;
+      const now = at(e);
+      if (now !== held) slid = true;
+      if (slid && now !== value) paint(now);
+    },
+    onpointerup: () => {
+      held = 0;
+      if (!slid) return;
+      setTimeout(() => { slid = false; }); // the click that ends a slide comes first
+      if (value !== rating) pick(value);
+    },
+    onpointercancel: () => { held = 0; slid = false; paint(rating || 0); },
+  }, buttons);
+  paint(value);
+  return h('div', {}, row, result);
 }
 
 function track(entry) {
@@ -1143,16 +1199,15 @@ function openDetail(item) {
     if (entry?.status === 'done' && !more.hasChildNodes()) showSimilar();
   };
   const progressBox = (entry) => {
-    const unit = UNITS[entry.kind];
-    const move = async (n) => { if (await moveTo(entry, n)) draw(); };
-    const at = entry.progress || 0;
-    const box = h('input', { type: 'number', inputMode: 'numeric', min: 0, value: at, 'aria-label': `${unit} you’re on`, onchange: () => move(Number(box.value)) });
+    const next = nextUnseen(entry);
+    const at = item.kind === 'tv' && item.seasons?.length && seasonAt(item.seasons, next);
     return h('fieldset', {}, h('legend', {}, 'Progress'),
-      h('div', { className: 'progress' },
-        h('button', { className: 'btn', disabled: !at, 'aria-label': `Back one ${unit.toLowerCase()}`, onclick: async () => { if (await tick(entry, [Math.max(...watched(entry))], false)) draw(); } }, '−'),
-        box,
-        h('button', { className: 'btn', 'aria-label': `Forward one ${unit.toLowerCase()}`, onclick: async () => { if (await tick(entry, [nextUnseen(entry)], true)) draw(); } }, '+1')),
-      h('p', { className: 'soft' }, progressText(entry)), track(entry));
+      h('p', { className: 'soft' }, progressText(entry)), track(entry),
+      h('button', { className: 'btn', onclick: () => {
+        const row = episodes?.find(next);
+        row?.scrollIntoView({ block: 'center', behavior: calm.matches ? 'auto' : 'smooth' });
+        row?.querySelector('input').focus({ preventScroll: true });
+      } }, `Go to ${at ? `season ${at.season}, episode ${at.episode}` : `${UNITS[entry.kind].toLowerCase()} ${next}`}`));
   };
   let found = [];
   const drawSeries = () => {
@@ -1167,14 +1222,19 @@ function openDetail(item) {
   let chosen = entryFor(item)?.set;
   let episodes;
   let shape;
+  let volumes; // undefined while loading; empty when there are none
   const drawEpisodes = () => {
     if (!UNITS[item.kind]) return;
     // Built again only when the number of episodes changes, so open lists stay open.
-    const now = [item.total, item.out, item.seasons].join('|');
+    const now = [item.total, item.out, item.seasons, volumes?.length, !(item.total ?? item.out) && boxesTo(item, volumes?.at(-1)?.to)].join('|');
     if (now !== shape) {
       shape = now;
-      episodes = episodeList(item, () => draw());
-      seasons.replaceChildren(...(episodes ? [h('h2', {}, item.kind === 'tv' ? 'Seasons' : `${UNITS[item.kind]}s`), upNext, ...episodes.els] : []));
+      if (item.kind === 'manga' && !volumes) {
+        seasons.replaceChildren(h('p', { className: 'soft', role: 'status' }, 'Looking for volumes and chapter names…'));
+        return;
+      }
+      episodes = episodeList(item, () => draw(), volumes);
+      seasons.replaceChildren(...(episodes ? [h('h2', {}, item.kind === 'tv' ? 'Seasons' : volumes?.length ? 'Volumes' : `${UNITS[item.kind]}s`), upNext, ...episodes.els] : []));
     }
     episodes?.paint();
     const entry = entryFor(item);
@@ -1182,6 +1242,13 @@ function openDetail(item) {
     upNext.textContent = at ? `Watch next: season ${at.season}, episode ${at.episode}` : '';
   };
   const upNext = h('p');
+  const showVolumes = async () => {
+    let failed;
+    volumes = await volumesFor(item).catch(() => { failed = true; return []; });
+    if (turn !== detailTurn) return;
+    drawEpisodes();
+    if (failed) seasons.append(h('p', { className: 'soft' }, 'Could not load volumes and chapter names right now. Open this again in a minute.'));
+  };
   const showSeries = async () => {
     try {
       found = await setsFor(item);
@@ -1246,6 +1313,7 @@ function openDetail(item) {
   drawTop();
   draw();
   showSeries();
+  if (item.kind === 'manga') showVolumes();
   if (item.kind !== 'book') showCast();
   if (!entryFor(item)) more.append(h('button', { className: 'btn', onclick: showSimilar }, 'Find similar titles'));
   // Series lengths change while a show is running, so look again for anything in progress.
@@ -1362,9 +1430,9 @@ function openSettings() {
 const CREDITS = [
   ['AniList', 'https://anilist.co', 'Anime and manga, trailers and fan recommendations'],
   ['TVmaze', 'https://www.tvmaze.com', 'TV shows, under the CC BY-SA license'],
-  ['Wikipedia', 'https://www.wikipedia.org', 'Movies and similar titles, under the CC BY-SA license'],
+  ['Wikipedia', 'https://www.wikipedia.org', 'Movies, manga volumes and chapter names, and similar titles, under the CC BY-SA license'],
   ['Wikidata', 'https://www.wikidata.org', 'Which movies, books and shows belong together'],
-  ['Kitsu', 'https://kitsu.app', 'Anime episode names'],
+  ['Kitsu', 'https://kitsu.app', 'Anime episode names and descriptions'],
   ['Open Library', 'https://openlibrary.org', 'Books'],
   ['YouTube', 'https://www.youtube.com', 'Plays the trailers'],
 ];

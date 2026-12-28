@@ -181,12 +181,6 @@ export function surprise({ want, fresh }, { from = '', kind = '', last } = {}, r
 // What one step of progress is called; movies and books have none.
 export const UNITS = { anime: 'Episode', tv: 'Episode', manga: 'Chapter' };
 
-// Progress stays within what exists: the final count, or what is out so far.
-export function clampProgress(entry, n) {
-  const most = entry.total ?? entry.out ?? Infinity;
-  return Math.max(0, Math.min(Math.floor(n) || 0, most));
-}
-
 // "Episode 5 of 24", "Episode 12 (season 2, episode 5) of 62", "Chapter 40, 120 out so far"
 // The episodes or chapters behind someone. `seen` is only kept when they are out
 // of order; otherwise `progress` says it all: the first so many.
@@ -256,6 +250,123 @@ export function starsFrom(wikitext) {
   const field = wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '')
     .match(/\|\s*starring\s*=([^]*?)(?=\n\s*\|\s*\w+\s*=|\n\}\}|$)/i)?.[1] || '';
   return [...field.matchAll(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g)].map(([, page, name]) => ({ page: page.trim(), name: (name || page).trim() }));
+}
+
+/* ---------- Manga volumes, from Wikipedia's chapter lists ---------- */
+
+// Every {{name…}} in the text as { start, end, parts }, cut at its own "|" only.
+function templates(text, name) {
+  const found = [];
+  for (const m of text.matchAll(new RegExp(`\\{\\{\\s*${name}\\s*(?=[|}])`, 'gi'))) {
+    if (found.length && m.index < found.at(-1).end) continue;
+    const parts = [];
+    let depth = 0, from = m.index + 2, i = m.index;
+    for (; i < text.length; i++) {
+      const two = text.slice(i, i + 2);
+      if (two === '{{' || two === '[[') { depth++; i++; }
+      else if (two === '}}' || two === ']]') { if (!--depth) break; i++; }
+      else if (text[i] === '|' && depth === 1) { parts.push(text.slice(from, i)); from = i + 1; }
+    }
+    parts.push(text.slice(from, i));
+    found.push({ start: m.index, end: i + 2, parts: parts.slice(1) });
+  }
+  return found;
+}
+
+function wikiPlain(text) {
+  let s = text.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1');
+  // Innermost templates first; the Japanese ones keep their English part.
+  for (let before; before !== s;) {
+    before = s;
+    s = s.replace(/\{\{([^{}|]*)\|?([^{}]*)\}\}/g, (_, name, args) => (/^\s*(nihongo|nowrap|nobr)/i.test(name) ? args.split('|')[0] : ''));
+  }
+  return s.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/'{2,}/g, '').replace(/\s+/g, ' ').trim().replace(/^["“](.*)["”]$/, '$1');
+}
+
+// [{ from, to, name }] in reading order; `from` is null for extras without a number.
+function chapterRows(text, last) {
+  const rows = [];
+  const add = (from, to, name) => { rows.push({ from, to, name: wikiPlain(name) }); if (to) last = to; };
+  const lists = templates(text, 'Numbered list');
+  let at = 0;
+  const lines = (part) => {
+    for (const [, bullet, line] of part.matchAll(/^\s*([*#])(?![*#:])(.*)$/gm)) {
+      const n = bullet === '#' ? null : line.match(/^\s*(?:chapter\s*)?(\d+)(?:\s*[–-]\s*(\d+))?\s*[.:](?!\d)(.*)$/i);
+      if (n) add(Number(n[1]), Number(n[2] || n[1]), n[3]);
+      else if (bullet === '#') { const start = Number(line.match(/<li value="?(\d+)/i)?.[1]) || last + 1; add(start, start, line); }
+      else add(null, null, line);
+    }
+  };
+  for (const list of lists) {
+    lines(text.slice(at, list.start));
+    let n = Number(list.parts.map((p) => p.match(/^\s*start\s*=\s*(\d+)/)?.[1]).find(Boolean)) || 1;
+    for (const p of list.parts) if (!/^\s*[a-z]\w*\s*=/i.test(p)) { add(n, n, p.trim().split('\n')[0]); n++; }
+    at = list.end;
+  }
+  lines(text.slice(at));
+  return rows;
+}
+
+// [{ name, title, from, to, names: { number: name } }] for one manga. An article may
+// also list its sequels, so the first volume's year and the chapter count must fit.
+export function volumesFrom(wikitext, { year, total } = {}) {
+  const text = wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '');
+  const runs = [];
+  for (const t of templates(text, 'Graphic novel list')) {
+    const fields = Object.fromEntries(t.parts.map((p) => p.match(/^\s*(\w+)\s*=([^]*)$/)).filter(Boolean).map((m) => [m[1], m[2].trim()]));
+    const n = parseInt(fields.VolumeNumber, 10);
+    if (!n) continue;
+    if (!runs.length || n <= runs.at(-1).at(-1).n) runs.push([]);
+    runs.at(-1).push({ n, fields, end: t.end });
+  }
+  for (const run of runs) {
+    const first = Number((run[0].fields.OriginalRelDate || run[0].fields.RelDate || '').match(/\b(?:19|20)\d\d\b/)?.[0]);
+    if (year && first && (first < year || first > year + 4)) continue;
+    let last = 0;
+    let volumes = run.map(({ n, fields }) => {
+      const rows = chapterRows(Object.entries(fields).filter(([k]) => /^ChapterList/i.test(k)).map(([, v]) => v).join('\n'), last);
+      last = rows.findLast((r) => r.to)?.to ?? last;
+      const title = [fields.LicensedTitle, fields.Title, fields.OriginalTitle].map((s) => wikiPlain(s || '')).find((s) => /[a-z]/i.test(s)) || '';
+      return { name: `Volume ${n}`, title, about: wikiPlain(fields.Summary || ''), rows };
+    });
+    if (!last) {
+      // No numbers at all: reading order is only safe when nothing contradicts it.
+      const count = volumes.reduce((sum, v) => sum + v.rows.length, 0);
+      if (!count || (total && total !== count)) continue;
+      for (const v of volumes) for (const r of v.rows) r.from = r.to = ++last;
+    }
+    if (total && Math.abs(last - total) > Math.max(5, total * .15)) continue;
+    const rest = text.slice(run.at(-1).end).split(/\{\{\s*Graphic novel list\s*[|}]/i)[0];
+    const newest = { name: 'Newest chapters', title: 'not in a volume yet', rows: [] };
+    for (const r of chapterRows(rest, 0)) if (r.from === last + 1) { newest.rows.push(r); last = r.to; }
+    last = 0;
+    volumes = [...volumes, newest].map(({ rows, ...v }) => {
+      const names = {};
+      for (const r of rows) for (let n = r.from; r.from && n <= Math.min(r.to, r.from + 50); n++) if (n > last && n <= (total ?? Infinity) && !names[n]) names[n] = r.name;
+      const numbers = Object.keys(names).map(Number);
+      if (!numbers.length) return null;
+      last = Math.max(...numbers);
+      return { ...v, from: Math.min(...numbers), to: last, names };
+    }).filter(Boolean);
+    if (volumes.length) return volumes;
+  }
+  return [];
+}
+
+// Volumes plus plain groups of 25 for the parts they leave out.
+export function partGroups(volumes, total, unit) {
+  const groups = [];
+  let next = 1;
+  const plain = (end) => {
+    for (; next <= end; next += 25) {
+      const to = Math.min(end, next + 24);
+      groups.push({ name: next === 1 && to === total ? `All ${unit.toLowerCase()}s` : `${unit}s ${next} to ${to}`, from: next, to });
+    }
+    next = end + 1;
+  };
+  for (const v of volumes) { if (v.from > next) plain(v.from - 1); groups.push(v); next = v.to + 1; }
+  if (total >= next) plain(total);
+  return groups;
 }
 
 // Puts entries of one set together, in the order the set first appears.

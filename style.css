@@ -140,7 +140,7 @@ dialog .chip[aria-pressed=true] { background: var(--ink); }
 .head { display: flex; gap: 1rem; margin-bottom: 1rem; }
 .head .cover { flex: 0 0 7rem; align-self: start; }
 .head h1 { font-size: 1.35rem; margin: .25rem 0 .35rem; overflow-wrap: anywhere; }
-.stars { display: grid; grid-template-columns: repeat(10, 1fr); max-width: 27rem; margin: 0 -.35rem; }
+.stars { display: grid; grid-template-columns: repeat(10, 1fr); max-width: 27rem; margin: 0 -.35rem; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .stars button { min-height: 2.75rem; padding: 0; border: 0; background: none; color: var(--soft); font-size: 1.75rem; line-height: 1; transition: transform .22s cubic-bezier(.3, 1.8, .5, 1); }
 .stars .on { color: light-dark(#a86a00, #f4b936); }
 .stars button:active { transform: scale(1.3); }
@@ -154,12 +154,17 @@ summary::-webkit-details-marker { display: none; }
 summary::after { content: '▾'; margin-left: auto; color: var(--soft); transition: transform .2s; }
 details[open] summary::after { transform: rotate(180deg); }
 summary .name, summary .meta { margin: 0; }
-.episodes { list-style: none; margin: .5rem 0 1rem; padding: 0; }
-.episodes label { display: grid; grid-template-columns: auto 2rem 1fr; align-items: center; gap: .6rem; min-height: 2.75rem; padding: .3rem 0; }
+.episodes { display: grid; gap: .6rem; list-style: none; margin: .75rem 0 1.25rem; padding: 0; }
+.episodes li { border: 1px solid var(--line); border-radius: .75rem; overflow: hidden; }
+.episodes li:has(:checked) { border-color: #1d7446; background: rgb(29 116 70 / .14); }
+.episodes .next { border: 2px solid var(--accent); }
+.episodes label { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: .6rem; min-height: 3rem; padding: .5rem .75rem; cursor: pointer; }
 .episodes input { width: 1.4rem; height: 1.4rem; margin: 0; accent-color: #1d7446; }
-.episodes label span:nth-child(2) { color: var(--soft); text-align: right; font-variant-numeric: tabular-nums; }
-.episodes .title { overflow-wrap: anywhere; }
-.episodes :checked ~ .title { color: var(--soft); }
+.episodes label span:nth-child(2) { color: var(--soft); font-variant-numeric: tabular-nums; }
+.episodes .title { overflow-wrap: anywhere; font-weight: 600; }
+.blurb { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 100%; padding: 0; margin: 0 0 .75rem; border: 0; background: none; color: var(--soft); font: inherit; font-size: .9rem; text-align: left; white-space: pre-line; cursor: pointer; }
+.blurb.open { display: block; }
+.episodes .blurb { width: calc(100% - 1.5rem); margin: 0 .75rem .65rem; }
 
 /* What + on a poster asks */
 .ask { width: min(20rem, 88vw); margin: auto; padding: 1.25rem; border-radius: 1.5rem; }
@@ -177,9 +182,6 @@ a { color: var(--accent); }
 #sheet h1 { font-size: 1.35rem; margin: .4rem 0; overflow-wrap: anywhere; }
 .btn:disabled { opacity: .5; cursor: default; }
 
-.progress { display: flex; align-items: center; gap: .5rem; }
-.progress input { width: 5.5rem; min-height: 2.75rem; text-align: center; font-size: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--bg); }
-.progress .btn { min-width: 2.75rem; }
 .track { display: block; height: .4rem; margin-top: .4rem; border-radius: 4px; background: var(--line); overflow: hidden; }
 .track i { display: block; height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
 .todo { list-style: none; margin: 0; padding: 0; max-width: 40rem; }
@@ -229,6 +231,20 @@ a { color: var(--accent); }
 .card { transition: transform .32s cubic-bezier(.3, 1.8, .5, 1); }
 .card.popped { z-index: 1; transform: scale(1.07); }
 .card.popped .cover { box-shadow: 0 .5rem 1.25rem rgb(0 0 0 / .45); }
+/* On a phone every title can rest in the middle of its row, and grows on the way there. */
+@media (hover: none) {
+  /* Half the row less half a title, plus the 1rem the row sticks out on each side. */
+  .rail:has(> .card) { padding: 1.4rem calc(50% - 2.75rem) 1.6rem; scroll-snap-type: x mandatory; scroll-padding: 0; }
+  .rail > .card { scroll-snap-align: center; }
+}
+@media (hover: none) and (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .rail > .card { animation: center linear both; animation-timeline: view(inline); }
+    .grid > .card { animation: middle linear both; animation-timeline: view(); }
+  }
+}
+@keyframes center { 0%, 25% { scale: .9; } 50% { scale: 1.14; } 75%, 100% { scale: .9; } }
+@keyframes middle { 0%, 30% { scale: 1; } 45%, 55% { scale: 1.07; } 70%, 100% { scale: 1; } }
 
 /* A little bounce on touch, and on hover where there is a mouse */
 .card .cover, .stack, .photo, .btn, .chip, .round, #nav svg, .quick::before { transition: transform .22s cubic-bezier(.3, 1.8, .5, 1); }

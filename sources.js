@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
 //   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
 // Wikipedia's "more like this" search links the kinds together.
-import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, onePerCharacter, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
+import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, onePerCharacter, norm, baseTitle, identity, yearRange, markExtras, volumesFrom } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -596,7 +596,7 @@ async function findSets(item) {
     .sort((a, b) => own.includes(norm(b.name)) - own.includes(norm(a.name)) || a.parts.length - b.parts.length);
 }
 
-/* ---------- Episode names ---------- */
+/* ---------- Episode names and descriptions ---------- */
 
 // Kitsu keeps each season's episodes apart. It pages by 20.
 async function kitsuNames(id, from, to) {
@@ -606,26 +606,68 @@ async function kitsuNames(id, from, to) {
   if (!anime) return [];
   const offsets = [];
   for (let at = from - 1; at < to; at += 20) offsets.push(at);
-  const pages = await Promise.all(offsets.map((at) => getJson(`${kitsu}/anime/${anime}/episodes?${new URLSearchParams({ sort: 'number', 'page[limit]': 20, 'page[offset]': at, 'fields[episodes]': 'number,canonicalTitle' })}`)));
-  return pages.flatMap((p) => p.data).map((e) => [e.attributes.number, e.attributes.canonicalTitle]);
+  const pages = await Promise.all(offsets.map((at) => getJson(`${kitsu}/anime/${anime}/episodes?${new URLSearchParams({ sort: 'number', 'page[limit]': 20, 'page[offset]': at, 'fields[episodes]': 'number,canonicalTitle,synopsis,description' })}`)));
+  return pages.flatMap((p) => p.data).map(({ attributes: e }) => [e.number, e.canonicalTitle, plain(e.synopsis || e.description).replace(/\s*\(Source:[^)]*\)\s*$/i, '')]);
 }
 
-// { number: name } for episodes `from` to `to`, counted from the start of the show.
+// { number: { name, about } } for episodes `from` to `to`, counted from the start of the show.
 export async function loadEpisodes(item, from, to) {
-  const inside = ([n, name]) => n >= from && n <= to && name && !/^episode \d+$/i.test(name);
+  const collect = (list) => Object.fromEntries(list
+    .map(([n, name, about = '']) => [n, { name: /^episode \d+$/i.test(name || '') ? '' : name || '', about }])
+    .filter(([n, e]) => n >= from && n <= to && (e.name || e.about)));
   if (item.id.startsWith('tvmaze:')) {
     const out = (await getJson(`${TVMAZE}/shows/${item.id.split(':')[1]}/episodes`)).filter(aired);
-    return Object.fromEntries(out.map((e, i) => [i + 1, e.name]).filter(inside));
+    return collect(out.map((e, i) => [i + 1, e.name, plain(e.summary)]));
   }
   if (item.kind !== 'anime') return {};
   const id = item.id.split(':')[1];
-  const names = (await kitsuNames(id, from, to)).filter(inside);
-  if (names.length) return Object.fromEntries(names);
+  const names = collect(await kitsuNames(id, from, to));
+  if (Object.keys(names).length) return names;
   // AniList lists a whole show under each of its seasons, so its names are only
   // safe when there are exactly as many as this season has.
   const data = await anilist('query($id:Int){Media(id:$id){streamingEpisodes{title}}}', { id: Number(id) });
   const listed = data.Media.streamingEpisodes.map((e) => e.title.match(/^Episode (\d+)\s*[-–:]\s*(.+)$/)).filter(Boolean).map((m) => [Number(m[1]), m[2]]);
-  return listed.length === item.total && Math.max(...listed.map(([n]) => n)) === item.total ? Object.fromEntries(listed.filter(inside)) : {};
+  return listed.length === item.total && Math.max(...listed.map(([n]) => n)) === item.total ? collect(listed) : {};
+}
+
+/* ---------- Manga volumes and chapter names ---------- */
+
+// Wikitext of several articles, in the order asked for: [{ title, text }].
+async function wikitexts(titles) {
+  const params = new URLSearchParams({
+    action: 'query', format: 'json', formatversion: '2', origin: '*', redirects: '1',
+    titles: titles.slice(0, 50).join('|'), prop: 'revisions', rvprop: 'content', rvslots: 'main',
+  });
+  const { query } = await wikiJson(`https://en.wikipedia.org/w/api.php?${params}`);
+  const moved = new Map([...(query?.normalized || []), ...(query?.redirects || [])].map((r) => [r.from, r.to]));
+  const order = titles.map((t) => { for (let i = 0; i < 3 && moved.has(t); i++) t = moved.get(t); return t; });
+  return (query?.pages || []).filter((p) => p.revisions)
+    .map((p) => ({ title: p.title, text: p.revisions[0].slots.main.content }))
+    .sort((a, b) => order.indexOf(a.title) - order.indexOf(b.title));
+}
+
+// Long series spread their chapters over several articles, linked from the main one.
+export async function loadVolumes(item) {
+  if (item.format === 'Light novel') return [];
+  const names = [item.title, item.alt].filter(Boolean).map((t) => t.replace(/[[\]{}|#<>]/g, ' ').trim());
+  const asked = new Set();
+  let titles = names.flatMap((t) => [`List of ${t} chapters`, `Lists of ${t} chapters`, `List of ${t} manga volumes`, `${t} (manga)`, t]);
+  for (let step = 0; step < 3 && titles.length; step++) {
+    titles.forEach((t) => asked.add(t));
+    const pages = await wikitexts(titles);
+    const isList = (p) => /^Lists? of /.test(p.title);
+    const texts = [pages.filter(isList).map((p) => p.text).join('\n'), ...pages.filter((p) => !isList(p)).map((p) => p.text)];
+    for (const text of texts) {
+      const volumes = volumesFrom(text, item);
+      if (volumes.length) return volumes;
+    }
+    const about = [...names, ...pages.filter((p) => !isList(p)).map((p) => p.title)].map((t) => norm(t.split(':')[0])).filter((t) => t.length > 2);
+    const links = [...new Set(pages.flatMap((p) => p.text.match(/Lists? of [^\]|{}#\n]*(?:chapters|volumes)[^\]|{}#\n]*/g) || []).map((t) => t.replace(/''/g, '').trim()))]
+      .filter((t) => !asked.has(t) && about.some((a) => norm(t).includes(a)));
+    const chapters = links.filter((t) => t.includes('chapters'));
+    titles = chapters.length ? chapters : links;
+  }
+  return [];
 }
 
 /* ---------- Voice actors and cast ---------- */
