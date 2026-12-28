@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
 //   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
 // Wikipedia's "more like this" search links the kinds together.
-import { GENRES, genresFrom, runtimeFrom, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
+import { GENRES, genresFrom, runtimeFrom, pagesFrom, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -70,6 +70,7 @@ const extras = (m) => ({
   total: (m.type === 'ANIME' ? m.episodes : m.chapters) || null,
   out: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : null,
   minutes: m.format === 'MOVIE' ? m.duration || null : null,
+  each: m.duration || null, // minutes per episode
   trailer: m.trailer?.site === 'youtube' && /^[\w-]{6,20}$/.test(m.trailer.id) ? m.trailer.id : '',
 });
 
@@ -296,6 +297,7 @@ async function tvInfo(item) {
     out: out.length || null,
     seasons: Object.values(seasons),
     seasonYears: Object.values(years),
+    each: s.averageRuntime || s.runtime || null,
   };
 }
 
@@ -391,7 +393,7 @@ async function browseBooks({ q, genre, years, sort, page }) {
   const parts = [q.replace(/[^\p{L}\p{N}'’.\- ]/gu, ' ').trim(), genre && `subject:"${SUBJECT[genre] || genre.toLowerCase()}"`];
   const params = new URLSearchParams({
     q: [parts.filter(Boolean).join(' ') || 'subject:fiction', range && `first_publish_year:[${range.join(' TO ')}]`].filter(Boolean).join(' '),
-    fields: 'key,title,author_name,cover_i,first_publish_year,ratings_average,subject,editions,editions.title,editions.cover_i',
+    fields: 'key,title,author_name,cover_i,first_publish_year,ratings_average,number_of_pages_median,subject,editions,editions.title,editions.cover_i',
     lang: 'en', limit: '30', page,
   });
   if (!q) params.set('sort', { popular: 'readinglog', top: 'rating' }[sort]);
@@ -413,6 +415,7 @@ async function browseBooks({ q, genre, years, sort, page }) {
       synopsis: '',
       genres: genresFrom((d.subject || []).slice(0, 25).join('. ')),
       score: d.ratings_average ? d.ratings_average * 2 : null,
+      pages: d.number_of_pages_median || null,
     };
   });
   return { items, more: page * 30 < body.numFound };
@@ -421,7 +424,7 @@ async function browseBooks({ q, genre, years, sort, page }) {
 // Details that search results leave out: the description, or how long a series is.
 export async function loadInfo(item) {
   if (item.kind === 'tv') return tvInfo(item);
-  if (item.kind === 'movie') return { minutes: await movieRuntime(item) };
+  if (item.kind === 'movie') return { minutes: runtimeFrom(await infobox(item)) };
   if (item.id.startsWith('anilist:')) {
     const data = await anilist('query($id:Int){Media(id:$id){type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration}}', { id: Number(item.id.split(':')[1]) });
     return extras(data.Media);
@@ -429,13 +432,31 @@ export async function loadInfo(item) {
   return item.id.startsWith('openlibrary:') && !item.synopsis ? { synopsis: await bookSynopsis(item) } : {};
 }
 
-async function movieRuntime(item) {
+async function infobox(item) {
   const params = new URLSearchParams({
     action: 'query', format: 'json', formatversion: '2', origin: '*',
     pageids: item.id.split(':')[1], prop: 'revisions', rvprop: 'content', rvslots: 'main', rvsection: '0',
   });
   const body = await wikiJson(`https://en.wikipedia.org/w/api.php?${params}`);
-  return runtimeFrom(body.query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content || '');
+  return body.query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content || '';
+}
+
+async function bookPages(item) {
+  if (!item.id.startsWith('openlibrary:')) return pagesFrom(await infobox(item));
+  const params = new URLSearchParams({ q: `key:"/works/${item.id.split(':')[1]}"`, fields: 'number_of_pages_median', limit: '1' });
+  return (await getJson(`https://openlibrary.org/search.json?${params}`)).docs[0]?.number_of_pages_median || null;
+}
+
+// What the time totals need, as a Map of id -> details. AniList answers for up
+// to 50 titles at once; the other catalogs take one title at a time.
+export async function loadLengths(items) {
+  if (items[0].id.startsWith('anilist:')) {
+    const data = await anilist('query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration}}}', { ids: items.map((i) => Number(i.id.split(':')[1])) });
+    return new Map(data.Page.media.map((m) => [`anilist:${m.id}`, extras(m)]));
+  }
+  const [item] = items;
+  const info = item.kind === 'book' ? { pages: await bookPages(item) } : item.kind === 'tv' ? await tvInfo(item) : { minutes: runtimeFrom(await infobox(item)) };
+  return new Map([[item.id, info]]);
 }
 
 // Open Library keeps descriptions apart from search results.

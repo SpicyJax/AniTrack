@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, duration, nextPart, markExtras, bundle, yearRange, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, markExtras, bundle, yearRange, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -127,6 +127,24 @@ test('surprise respects its filters and avoids repeating itself', () => {
   for (const r of [0, 0.5, 0.99]) assert.equal(surprise(pools, { from: 'want', last: 'W1' }, () => r).id, 'W2');
   assert.equal(surprise(pools, { from: 'fresh', last: 'F' }).id, 'F');
   assert.equal(surprise(pools, { kind: 'book' }), null);
+});
+
+test('time spent', () => {
+  const t = (extra) => timeSpent(entry('A', null, extra));
+  assert.equal(t({ total: 12, each: 24 }), 288);
+  assert.equal(t({ total: 12, each: 24, progress: 5, status: 'doing' }), 120);
+  assert.equal(t({ total: 12, each: 24, status: 'want' }), 0);
+  assert.equal(t({ total: 12 }), null); // episode length not known
+  assert.equal(t({ format: 'Movie', minutes: 107, total: 1 }), 107);
+  assert.equal(t({ kind: 'tv', total: null, out: 10, each: 60 }), 600);
+  assert.equal(t({ kind: 'manga', format: 'Manga', total: 100 }), 500);
+  assert.equal(t({ kind: 'book', pages: 400 }), 500);
+  assert.equal(t({ kind: 'book', pages: 400, status: 'doing' }), 0);
+  const s = timeStats([entry('A', 8, { total: 12, each: 10 }), entry('B', 8, { kind: 'book', pages: 80 }), entry('C', 8, { kind: 'movie' })]);
+  assert.deepEqual([s.watched, s.read, s.unknown], [120, 100, 1]);
+  assert.deepEqual([45, 1860, 17520].map(longTime), ['45 min', '31 h', '12 days 4 h']);
+  assert.equal(pagesFrom('| pages             = 412 (first edition)<ref>'), 412);
+  assert.equal(pagesFrom('| pages = \n| isbn = 9780441013593'), null);
 });
 
 test('release years', () => {

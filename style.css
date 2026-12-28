@@ -135,12 +135,12 @@ a { color: var(--accent); }
 .stack .cover { z-index: 1; }
 
 /* One measure per chart, so one colour. Every bar carries its own number. */
-.tiles { display: flex; gap: 2.5rem; margin: 1rem 0; }
+.tiles { display: flex; flex-wrap: wrap; gap: 1rem 2.5rem; margin: 1rem 0; }
 .tiles dt { color: var(--soft); font-size: .875rem; }
 .tiles dd { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
 .bars { border-collapse: collapse; width: 100%; max-width: 40rem; }
 .bars th { font-weight: 400; text-align: left; white-space: nowrap; padding: .3rem .75rem .3rem 0; }
-.bars tbody tr { cursor: pointer; }
+.bars:not(.plain) tbody tr { cursor: pointer; }
 .bars th button { min-height: 2.25rem; padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: var(--soft); text-underline-offset: .2em; }
 .bars td { padding: .3rem 0; }
 .bars td.wide { width: 100%; }

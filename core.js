@@ -258,6 +258,9 @@ export function yearStats(library, kind) {
   };
 }
 
+// The page count in a Wikipedia book infobox.
+export const pagesFrom = (wikitext) => Number(wikitext.match(/\|\s*pages\s*=[^\d\n|]{0,40}(\d{2,4})\b/i)?.[1]) || null;
+
 // The running time in a Wikipedia film infobox, in minutes. Editors write it as
 // "169 minutes", "2 hours 49 minutes" or {{duration|h=2|m=49}}.
 export function runtimeFrom(wikitext) {
@@ -268,6 +271,43 @@ export function runtimeFrom(wikitext) {
   const hours = field.match(/(\d+)\s*(?:hours?|hrs?|h)\b|\bh\s*=\s*(\d+)/i);
   const minutes = field.match(/(\d+)(?:\.\d+)?(?:\s|&nbsp;)*min|\bm\s*=\s*(\d+)/i);
   return Number(hours?.[1] ?? hours?.[2] ?? 0) * 60 + Number(minutes?.[1] ?? minutes?.[2] ?? 0) || null;
+}
+
+// Reading speeds behind the estimates, in minutes.
+const PER_PAGE = 1.25;
+const PER_CHAPTER = { 'Light novel': 20 };
+const MANGA_CHAPTER = 5;
+
+// Minutes spent on a title so far; null when its length is not known.
+export function timeSpent(e) {
+  if (e.status !== 'done' && e.status !== 'doing') return 0;
+  const done = e.status === 'done';
+  if (e.kind === 'book') return done ? (e.pages ? e.pages * PER_PAGE : null) : 0;
+  if (e.kind === 'movie' || e.format === 'Movie') return done ? e.minutes || null : 0;
+  const parts = done ? e.total || e.progress || e.out : e.progress || 0;
+  if (parts === 0) return 0;
+  const each = e.kind === 'manga' ? PER_CHAPTER[e.format] || MANGA_CHAPTER : e.each;
+  return parts && each ? parts * each : null;
+}
+
+// Total minutes per category, watched and read apart.
+export function timeStats(library) {
+  const kinds = Object.fromEntries(Object.keys(KINDS).map((k) => [k, 0]));
+  let unknown = 0;
+  for (const e of library) {
+    const minutes = timeSpent(e);
+    if (minutes == null) unknown++;
+    else kinds[e.kind] += minutes;
+  }
+  return { kinds, watched: kinds.anime + kinds.tv + kinds.movie, read: kinds.manga + kinds.book, unknown };
+}
+
+// "45 min", "31 h", "12 days 4 h"
+export function longTime(minutes) {
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h`;
+  return [`${Math.floor(hours / 24)} days`, hours % 24 && `${hours % 24} h`].filter(Boolean).join(' ');
 }
 
 export function duration(minutes) {
@@ -333,6 +373,8 @@ export function readBackup(json) {
       progress: count(e.progress) ?? 0,
       total: count(e.total),
       minutes: count(e.minutes) ?? undefined, // undefined: looked up again when opened
+      each: count(e.each) ?? undefined,
+      pages: count(e.pages) ?? undefined,
       out: count(e.out),
       seasons: Array.isArray(e.seasons) ? e.seasons.filter((n) => count(n)).slice(0, 200) : [],
       ...(e.status === 'no' && {

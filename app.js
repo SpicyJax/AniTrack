@@ -1,5 +1,5 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, bundle, seasonAt, yearStats, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, setsOf } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, bundle, seasonAt, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, loadLengths, setsOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -654,9 +654,11 @@ async function setProgress(entry, n) {
 
 // Keeps what loadInfo learned without moving the title to the top of the list.
 async function keepInfo(item, info) {
-  Object.assign(item, info);
   const entry = library.get(item.id);
-  if (!entry || Object.entries(info).every(([k, v]) => JSON.stringify(entry[k]) === JSON.stringify(v))) return;
+  // Compared first: `item` is often the saved entry itself.
+  const same = !entry || Object.entries(info).every(([k, v]) => JSON.stringify(entry[k]) === JSON.stringify(v));
+  Object.assign(item, info);
+  if (same) return;
   Object.assign(entry, info);
   await store.put('entries', entry);
 }
@@ -693,6 +695,72 @@ function openFinished(name, test) {
 }
 
 
+// Titles added before the app kept lengths, or whose catalog lists them separately.
+const lacksLength = (e) => (e.status === 'done' || e.status === 'doing') && ({
+  book: e.pages === undefined,
+  movie: e.minutes === undefined,
+  manga: e.total === undefined,
+}[e.kind] ?? e.each === undefined);
+
+let measuring = false;
+async function gatherLengths(onChange) {
+  if (measuring) return;
+  measuring = true;
+  try {
+    let failures = 0;
+    const tried = new Set();
+    const waiting = () => [...library.values()].filter((e) => lacksLength(e) && !tried.has(e.id));
+    for (let list; (list = waiting()).length && failures < 2;) {
+      const batch = list[0].id.startsWith('anilist:') ? list.filter((e) => e.id.startsWith('anilist:')).slice(0, 50) : [list[0]];
+      for (const e of batch) tried.add(e.id);
+      try {
+        const found = await loadLengths(batch);
+        // Null marks a length the catalog does not have, so it is not asked for again.
+        for (const e of batch) await keepInfo(e, { ...{ book: { pages: null }, movie: { minutes: null }, manga: { total: null } }[e.kind] ?? { each: null }, ...found.get(e.id) });
+        failures = 0;
+        onChange();
+      } catch {
+        failures++;
+      }
+      if (!batch[0].id.startsWith('anilist:')) await new Promise((done) => setTimeout(done, 600));
+    }
+  } finally {
+    measuring = false;
+    onChange();
+  }
+}
+
+// Hours watched and read, from the length of each episode, film, chapter and book.
+let drawTime = () => {};
+function timeSection() {
+  const box = h('section');
+  drawTime = () => {
+    const { kinds, watched, read, unknown } = timeStats([...library.values()]);
+    const most = Math.max(...Object.values(kinds));
+    const rows = Object.entries(kinds).filter(([, minutes]) => minutes).sort((x, y) => y[1] - x[1]);
+    const note = [
+      measuring && 'Still looking up some lengths…',
+      !measuring && unknown && `${unknown} ${unknown === 1 ? 'title has' : 'titles have'} no known length, so ${unknown === 1 ? 'it isn’t' : 'they aren’t'} counted.`,
+      read && 'Reading time is an estimate: 5 minutes a manga chapter, 20 a light novel chapter and 1¼ a book page.',
+    ].filter(Boolean).join(' ');
+    box.replaceChildren(
+      h('h2', {}, 'Your time'),
+      h('dl', { className: 'tiles' },
+        h('div', {}, h('dt', {}, 'Watching'), h('dd', {}, longTime(watched))),
+        h('div', {}, h('dt', {}, 'Reading (estimate)'), h('dd', {}, longTime(read)))),
+      rows.length ? h('table', { className: 'bars plain' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Format'), h('th', { colSpan: 2, className: 'num' }, 'Time'))),
+        h('tbody', {}, rows.map(([kind, minutes]) => h('tr', {},
+          h('th', { scope: 'row' }, KINDS[kind]),
+          h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(minutes / most) * 100}%` })),
+          h('td', { className: 'num' }, longTime(minutes)))))) : '',
+      note ? h('p', { className: 'soft', role: 'status' }, note) : '');
+  };
+  gatherLengths(() => drawTime());
+  drawTime();
+  return box;
+}
+
 // Which release years the finished titles come from.
 function yearChart() {
   const box = h('section');
@@ -722,6 +790,7 @@ function showStats() {
   const s = stats([...library.values()]);
   view.replaceChildren(h('h1', {}, 'Your stats'));
   view.append(...showUnfinished());
+  if ([...library.values()].some((e) => e.status === 'done' || e.status === 'doing')) view.append(timeSection());
   if (!s.finished) {
     view.append(h('h2', {}, 'Finished'), h('p', {}, 'Finish and rate a few titles, and your top genres and ratings will appear here.'),
       h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
