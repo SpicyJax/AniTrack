@@ -527,13 +527,15 @@ document.addEventListener('scroll', ({ target }) => {
   popping = requestAnimationFrame(() => { popping = 0; popInView(target); });
 }, { capture: true, passive: true });
 
-function card(item, meta = facts(item), picture) {
+// With a `character` ({ name, image }) the card is about them: no status or rating, and the title is the small print.
+function card(item, meta = facts(item), character) {
   const el = h('div', { className: 'card', role: 'listitem' });
   el.item = item;
-  const art = cover(item, picture);
+  const art = cover(item, character?.image);
   const mark = h('span', { className: 'mark' });
   art.append(mark);
   el.paint = () => {
+    if (character) return;
     const entry = entryFor(item);
     const label = tag(entry?.status);
     if (label && entry.rating) label.append(` ★ ${entry.rating}`);
@@ -541,7 +543,7 @@ function card(item, meta = facts(item), picture) {
   };
   el.finished = () => entryFor(item)?.status === 'done';
   el.paint();
-  el.append(h('button', { className: 'open', onclick: () => openDetail(item) }, art, h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)));
+  el.append(h('button', { className: 'open', onclick: () => openDetail(item) }, art, h('span', { className: 'name' }, character ? character.name : item.title), h('span', { className: 'meta' }, character ? item.title : meta)));
   return el;
 }
 
@@ -1292,7 +1294,7 @@ function peopleSection() {
       : !titles.length ? h('p', { className: 'soft' }, 'Nothing started here yet.')
       : !top.length ? h('p', { className: 'soft' }, 'No one is in more than one of your titles yet.') : '');
     // Lookups finish one after another. Rows are redrawn only when they change, so a tap is never lost.
-    const now = JSON.stringify([state.crew, all, looking, everyone.length, top.map((p) => [p.name, p.image, p.stories.map((s) => [s.entry.id, s.seasons, pictureOf(s.roles)])])]);
+    const now = JSON.stringify([state.crew, all, looking, everyone.length, top.map((p) => [p.name, p.image, p.stories.map((s) => [s.entry.id, pictureOf(s.roles)])])]);
     if (now === drawn) return;
     drawn = now;
     tabs.replaceChildren(chips(Object.fromEntries(Object.entries(CREWS).map(([id, c]) => [id, c.name])), state.crew, (id) => { state.crew = id; all = false; drawPeople(); }, 'row kinds', 'People'));
@@ -1329,16 +1331,12 @@ function crewRow(who, crew) {
 }
 
 function openRecurring(who, crew) {
-  const played = ({ entry, roles, seasons }) => [
-    [...new Set(roles.map((r) => r.name))].join(', ') || [KIND_NAME[entry.kind], entry.year].filter(Boolean).join(', '),
-    seasons > 1 && `${seasons} seasons`,
-  ].filter(Boolean).join(' · ');
-  const seasons = who.titles.length > who.stories.length ? `, ${who.titles.length} counting every season` : '';
+  const played = (roles) => roles.length > 0 && { name: [...new Set(roles.map((r) => r.name))].join(', '), image: pictureOf(roles) };
   openSheet(
     h('h1', { id: 'sheet-title' }, who.name),
-    h('p', { className: 'soft' }, `In ${storiesOf(who, crew)} on your list${seasons}`),
+    h('p', { className: 'soft' }, `In ${storiesOf(who, crew)} on your list`),
     who.url && h('p', {}, h('a', { href: who.url, target: '_blank', rel: 'noopener' }, `Read more on ${siteOf(who.url)}`)),
-    h('div', { className: 'grid', role: 'list' }, bestFirst(who.stories).map((s) => card(s.entry, played(s), pictureOf(s.roles)))));
+    h('div', { className: 'grid', role: 'list' }, bestFirst(who.stories).map((s) => card(s.entry, [KIND_NAME[s.entry.kind], s.entry.year].filter(Boolean).join(', '), played(s.roles)))));
 }
 
 // Which release years the finished titles come from.
@@ -1461,7 +1459,7 @@ function openPerson(who, from) {
       // The role they were opened from is already known, in any season of it.
       const roles = (await rolesFor(who)).filter((r) => r.item.id !== from.id && !(who.url.includes('/staff/') && r.role === who.role));
       body.replaceChildren(roles.length
-        ? h('div', { className: 'grid', role: 'list' }, roles.map((r) => card(r.item, r.role || facts(r.item), r.image)))
+        ? h('div', { className: 'grid', role: 'list' }, roles.map((r) => card(r.item, facts(r.item), r.role && { name: r.role, image: r.image })))
         : h('p', { className: 'soft' }, 'Nothing else found.'));
     } catch (error) {
       body.replaceChildren(problem(error, show));

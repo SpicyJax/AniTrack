@@ -276,7 +276,7 @@ export function authorsFrom(wikitext) {
 // `peopleIn` gives a title's people as [{ name, image, url, roles: [{ id, name }] }].
 // Someone voicing the same character again is in another season of the same story,
 // so `titles` holds every one and `stories` groups them, each under its first title:
-// [{ entry, roles, seasons }].
+// [{ entry, roles }].
 export function recurring(entries, peopleIn) {
   const found = new Map();
   const dated = (e) => e.released || String(e.year || 9999);
@@ -294,10 +294,8 @@ export function recurring(entries, peopleIn) {
   for (const who of found.values()) {
     for (const { entry, roles } of who.titles) {
       const known = who.stories.find((s) => s.roles.some((r) => r.id && roles.some((x) => x.id === r.id)));
-      if (known) {
-        known.seasons++;
-        known.roles.push(...roles.filter((r) => !known.roles.some((x) => x.id === r.id)));
-      } else who.stories.push({ entry, roles: [...roles], seasons: 1 });
+      if (known) known.roles.push(...roles.filter((r) => !known.roles.some((x) => x.id === r.id)));
+      else who.stories.push({ entry, roles: [...roles] });
     }
   }
   return [...found.values()].filter((w) => w.stories.length > 1)
