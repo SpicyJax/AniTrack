@@ -1,7 +1,7 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, pagesFrom, timeSpent, timeStats, longTime, duration, nextPart, setProgress, onePerCharacter, starsFrom, markExtras, bundle, yearRange, fitsFilters, yearStats, seasonAt, readBackup, writeBackup } from './core.js';
 import { releaseKey, releaseDate } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
@@ -136,6 +136,11 @@ test('a set is finished once every part that is out is finished', () => {
   assert.deepEqual(at({ 1: 'done', 2: 'done' }), { done: 2, total: 2, status: 'done' });
   assert.equal(at({ 1: 'want' }).status, 'want');
   assert.equal(at({ 1: 'doing' }).status, 'doing');
+});
+
+test('each character is one role, under the best known title', () => {
+  const roles = [{ character: 1, item: 'Season 1' }, { character: 2, item: 'Other' }, { character: 1, item: 'Season 2' }];
+  assert.deepEqual(onePerCharacter(roles).map((r) => r.item), ['Season 1', 'Other']);
 });
 
 test('film cast comes from the infobox', () => {

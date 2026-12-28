@@ -223,6 +223,13 @@ export function setProgress(parts, statusOf) {
   return { done, total: main.length, status: main.length && done === main.length ? 'done' : begun ? 'doing' : 'want' };
 }
 
+// One entry per character with their best known title, so five seasons of a
+// show are one role. Expects the best known titles first.
+export function onePerCharacter(roles) {
+  const seen = new Set();
+  return roles.filter(({ character }) => !seen.has(character) && seen.add(character));
+}
+
 // The people linked under "starring" in a Wikipedia film infobox, in billing order.
 export function starsFrom(wikitext) {
   const field = wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '')

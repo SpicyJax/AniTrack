@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
 //   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
 // Wikipedia's "more like this" search links the kinds together.
-import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
+import { GENRES, genresFrom, runtimeFrom, pagesFrom, starsFrom, onePerCharacter, norm, baseTitle, identity, yearRange, markExtras } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -624,6 +624,36 @@ export async function loadCast(item) {
     heading: 'Cast',
     people: stars.map(({ page, name }) => ({ name, role: '', image: photos.get(page) || '', url: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.replace(/ /g, '_'))}` })),
   };
+}
+
+// What else someone from loadCast has done: [{ item, role }], best known first.
+export async function loadRoles({ url }) {
+  const id = url.match(/\/(?:staff|character|people)\/(\d+)/)?.[1];
+  if (url.includes('/character/')) {
+    const data = await anilist(`query($id:Int){Character(id:$id){media(sort:POPULARITY_DESC,perPage:25){nodes{${MEDIA}}}}}`, { id: Number(id) });
+    return data.Character.media.nodes.filter(usable).map((m) => ({ item: fromAnilist(m), role: '' }));
+  }
+  if (url.includes('/staff/')) {
+    const page = (n) => `p${n}:characterMedia(sort:POPULARITY_DESC,page:${n},perPage:25){edges{characters{id name{full}} node{${MEDIA}}}}`;
+    const { Staff } = await anilist(`query($id:Int){Staff(id:$id){${page(1)} ${page(2)}}}`, { id: Number(id) });
+    return onePerCharacter([...Staff.p1.edges, ...Staff.p2.edges].filter((e) => usable(e.node)).flatMap((e) =>
+      e.characters.filter(Boolean).map((c) => ({ character: c.id, item: fromAnilist(e.node), role: c.name.full }))));
+  }
+  if (url.includes('tvmaze.com')) {
+    const credits = (await getJson(`${TVMAZE}/people/${id}/castcredits?embed[]=show&embed[]=character`))
+      .filter((c) => !c.self && c._embedded?.show && !isAnime(c._embedded.show))
+      .sort((a, b) => b._embedded.show.weight - a._embedded.show.weight);
+    const shows = new Map(credits.reverse().map((c) => [c._embedded.show.id, c]));
+    return [...shows.values()].reverse().slice(0, 40).map((c) => ({ item: fromTvmaze(c._embedded.show), role: c._embedded.character?.name || '' }));
+  }
+  const who = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', origin: '*', redirects: '1', prop: 'pageprops', ppprop: 'wikibase_item', titles: decodeURIComponent(url.split('/wiki/')[1]) });
+  const found = (await wikiJson(`https://en.wikipedia.org/w/api.php?${who}`)).query?.pages?.[0]?.pageprops?.wikibase_item;
+  if (!found) return [];
+  const query = `SELECT ?a (MAX(?n) AS ?links) WHERE { ?m wdt:P161|wdt:P725 wd:${found}; wikibase:sitelinks ?n. ?a schema:about ?m; schema:isPartOf <https://en.wikipedia.org/>. } GROUP BY ?a ORDER BY DESC(?links) LIMIT 60`;
+  const rows = (await getJson(`https://query.wikidata.org/sparql?${new URLSearchParams({ query, format: 'json' })}`)).results.bindings;
+  const titles = rows.map((r) => decodeURIComponent(r.a.value.split('/wiki/')[1]).replace(/_/g, ' '));
+  const pages = new Map((await articles(titles)).map((p) => [p.title, p]));
+  return titles.map((t) => pages.get(t)).filter((p) => /\bfilm\b/i.test(p?.description || '')).slice(0, 40).map((p) => ({ item: fromWikipedia(p, 'movie'), role: '' }));
 }
 
 /* ---------- Used by the app ---------- */

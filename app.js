@@ -1,5 +1,5 @@
 import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, stats, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, longTime, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadInfo, loadLengths, loadCast, setsOf } from './sources.js';
+import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, setsOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -413,17 +413,31 @@ function cover(item) {
 const TABS = { ...KINDS, tv: 'TV' }; // short enough for a row of buttons
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
 
-// Titles pop as they scroll into view. Only while scrolling: lists are also
-// redrawn as details arrive, and those should stay still.
-let scrolled = 0;
-addEventListener('scroll', () => { scrolled = Date.now(); }, { capture: true, passive: true });
+// The title being looked at grows and stays that way until another takes over:
+// the one in the middle while scrolling, or the one under the finger or mouse.
+let popped;
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const popper = new IntersectionObserver((seen) => {
-  if (calm.matches || Date.now() - scrolled > 300) return;
-  for (const { isIntersecting, target } of seen) {
-    if (isIntersecting) target.animate({ transform: ['scale(.86)', 'scale(1.05)', 'scale(1)'] }, { duration: 380, easing: 'ease-out' });
-  }
-}, { threshold: 0.25 });
+const mouse = matchMedia('(hover: hover)');
+function pop(el) {
+  if (!el || el === popped || calm.matches) return;
+  popped?.classList.remove('popped');
+  popped = el;
+  el.classList.add('popped');
+}
+document.addEventListener('pointerover', (e) => pop(e.target.closest('.card')));
+let popping = 0;
+document.addEventListener('scroll', ({ target }) => {
+  if (mouse.matches || popping) return;
+  popping = requestAnimationFrame(() => {
+    popping = 0;
+    const box = target === document ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : target.getBoundingClientRect();
+    // With an even number of columns the exact middle is a gap, so look just beside it too.
+    for (const aside of [0, 24]) {
+      const el = document.elementFromPoint(box.left + box.width / 2 - aside, box.top + box.height / 2)?.closest('.card');
+      if (el) return pop(el);
+    }
+  });
+}, { capture: true, passive: true });
 
 function card(item, meta = facts(item), canTurnDown = false) {
   const el = h('div', { className: 'card', role: 'listitem' });
@@ -447,7 +461,6 @@ function card(item, meta = facts(item), canTurnDown = false) {
   el.paint = paint;
   el.finished = () => entryFor(item)?.status === 'done';
   paint();
-  popper.observe(el);
   el.append(
     h('button', { className: 'open', onclick: () => openDetail(item) }, art, h('span', { className: 'name' }, item.title), h('span', { className: 'meta' }, meta)),
     canTurnDown ? h('button', { className: 'quick no', 'aria-label': `Not interested in ${item.title}`, onclick: () => askWhy(item) }, '✕') : '',
@@ -936,14 +949,48 @@ async function castFor(item) {
   return cast;
 }
 
-function person({ name, role, image, url, face }) {
+async function rolesFor(who) {
+  const id = `roles:${who.url}`;
+  const kept = await store.get('similar', id);
+  if (kept && Date.now() - kept.at < TWO_WEEKS) return kept.roles;
+  const roles = await loadRoles(who);
+  await store.put('similar', { id, at: Date.now(), roles }).catch(() => {});
+  return roles;
+}
+
+// Everything else a person has played, or a manga character has appeared in.
+function openPerson(who, from) {
+  const body = h('div');
+  const site = who.url.includes('anilist.co') ? 'AniList' : who.url.includes('tvmaze.com') ? 'TVmaze' : 'Wikipedia';
+  const show = async () => {
+    body.replaceChildren(h('p', { className: 'soft', role: 'status' }, 'Loading…'));
+    try {
+      // The role they were opened from is already known, in any season of it.
+      const roles = (await rolesFor(who)).filter((r) => r.item.id !== from.id && !(who.url.includes('/staff/') && r.role === who.role));
+      body.replaceChildren(roles.length
+        ? h('div', { className: 'grid', role: 'list' }, roles.map((r) => card(r.item, r.role || facts(r.item))))
+        : h('p', { className: 'soft' }, 'Nothing else found.'));
+    } catch (error) {
+      body.replaceChildren(problem(error, show));
+    }
+  };
+  openSheet(
+    h('h1', { id: 'sheet-title' }, who.name),
+    who.role && !who.url.includes('/character/') && h('p', { className: 'soft' }, `${who.role} in ${from.title}`),
+    h('p', {}, h('a', { href: who.url, target: '_blank', rel: 'noopener' }, `Read more on ${site}`)),
+    h('h2', {}, who.url.includes('/character/') ? 'Also appears in' : 'Other roles'), body);
+  show();
+}
+
+function person(who, from) {
+  const { name, role, image, face } = who;
   const photo = (src, className) => {
     const img = h('img', { alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', className, src });
     img.onerror = () => img.remove();
     return img;
   };
   const initials = name.split(' ').map((w) => w[0]).slice(0, 2).join('');
-  return h('li', {}, h('a', { href: url, target: '_blank', rel: 'noopener' },
+  return h('li', {}, h('button', { className: 'open', onclick: () => openPerson(who, from) },
     h('span', { className: 'photo' }, initials, image && photo(image, ''), face && photo(face, 'face')),
     h('span', { className: 'name' }, name), role && h('span', { className: 'meta' }, role)));
 }
@@ -1074,7 +1121,7 @@ function openDetail(item) {
   const showCast = async () => {
     try {
       const { heading, people } = await castFor(item);
-      if (turn === detailTurn && people.length) cast.replaceChildren(h('h2', {}, heading), h('ul', { className: 'rail people' }, people.map(person)));
+      if (turn === detailTurn && people.length) cast.replaceChildren(h('h2', {}, heading), h('ul', { className: 'rail people' }, people.map((p) => person(p, item))));
     } catch (error) {
       if (turn === detailTurn) cast.replaceChildren(h('h2', {}, 'Voice actors and cast'), problem(error, showCast));
     }
