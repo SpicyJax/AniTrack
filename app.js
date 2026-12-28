@@ -530,7 +530,7 @@ function showBrowse() {
   let typing;
   let search = 0;
 
-  // Runs when results load or the switch changes, not when a title is added,
+  // Runs when results load, not when a title is added,
   // so a card stays put while you are still rating it.
   const hideFinished = () => {
     const hide = localStorage.getItem('show-finished') !== 'yes';
@@ -600,12 +600,7 @@ function showBrowse() {
       h('div', { className: 'row' },
         select('Genre', [['', 'All genres'], ...genresFor(state.kind).map((g) => [g, g])], 'genre'),
         yearSelect(),
-        sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')),
-      h('label', { className: 'switch' },
-        h('input', {
-          type: 'checkbox', checked: localStorage.getItem('show-finished') !== 'yes',
-          onchange: (e) => { localStorage.setItem('show-finished', e.target.checked ? 'no' : 'yes'); hideFinished(); },
-        }), 'Hide titles I’ve finished'));
+        sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')));
   };
 
   const box = h('input', {
@@ -648,7 +643,6 @@ function showList() {
   const together = localStorage.getItem('separate') !== 'yes';
   const meta = { no: whyNot, doing: progressText }[state.listStatus];
   const groups = together && canBundle ? bundle(mine, setOf) : mine.map((e) => ({ entries: [e] }));
-  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restore(file) });
   view.replaceChildren(
     h('div', { className: 'title' }, h('h1', {}, 'My list'),
       h('button', { className: 'btn', 'aria-expanded': String(state.filtersOpen), onclick: () => { state.filtersOpen = !state.filtersOpen; showList(); } },
@@ -668,13 +662,7 @@ function showList() {
       'Bundle series together') : '',
     mine.length ? h('div', { className: 'grid', role: 'list' }, groups.map((g) => (g.set ? setCard(g.set, find) : card(g.entries[0], meta?.(g.entries[0]))))) : h('p', {}, filtered && all.length ? 'No titles match these filters.' : state.listStatus === 'no'
       ? 'Nothing here. Titles you turn down in For you are kept here, so you can change your mind.'
-      : 'Nothing here yet. Find a title in Browse and add it.'),
-    h('h2', {}, 'Backup'),
-    h('p', { className: 'soft' }, 'Your list is saved on this device only. Keep a backup file somewhere else in case you lose or reset it.'),
-    h('div', { className: 'row' },
-      h('button', { className: 'btn', disabled: !library.size, onclick: backup }, 'Save a backup'),
-      h('button', { className: 'btn', onclick: () => file.click() }, 'Restore a backup'), file),
-    h('p', { className: 'soft' }, 'Titles come from AniList, TVmaze, Wikipedia, Wikidata and Open Library.'));
+      : 'Nothing here yet. Find a title in Browse and add it.'));
   gatherSets();
 }
 
@@ -702,7 +690,8 @@ async function restore(input) {
     const fresh = incoming.filter((e) => !(library.get(e.id)?.updated >= e.updated));
     await store.put('entries', ...fresh);
     for (const e of fresh) library.set(e.id, e);
-    showList();
+    go(state.view);
+    openSettings(); // Save a backup may have been off while the list was empty
     toast(`Restored ${fresh.length} ${fresh.length === 1 ? 'title' : 'titles'}.`);
   } catch (error) {
     toast(error.message);
@@ -1121,26 +1110,64 @@ $('search-open').onclick = () => {
   scrollTo(0, 0);
 };
 
-// Shortcuts straight to a category, a genre or one of the lists.
+/* ---------- Settings and info ---------- */
+
+// Follows the phone until the switch is used once.
+const phoneIsDark = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => (localStorage.getItem('theme') || (phoneIsDark.matches ? 'dark' : 'light')) === 'dark';
+function applyTheme() {
+  const theme = localStorage.getItem('theme');
+  if (!theme) return;
+  document.documentElement.style.colorScheme = theme;
+  for (const bar of document.querySelectorAll('meta[name=theme-color]')) bar.content = theme === 'dark' ? '#1b2025' : '#fffefa';
+}
+
+function openSettings() {
+  const toggle = (text, checked, change) => h('label', { className: 'toggle' }, text,
+    h('input', { type: 'checkbox', role: 'switch', checked, onchange: (e) => change(e.target.checked) }));
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restore(file) });
+  openSheet(
+    h('h1', { id: 'sheet-title' }, 'Settings'),
+    toggle('Dark mode', isDark(), (on) => { localStorage.setItem('theme', on ? 'dark' : 'light'); applyTheme(); }),
+    toggle('Hide titles I’ve finished in Browse', localStorage.getItem('show-finished') !== 'yes', (on) => {
+      localStorage.setItem('show-finished', on ? 'no' : 'yes');
+      if (state.view === 'browse') go('browse');
+    }),
+    h('h2', {}, 'Backup'),
+    h('p', { className: 'soft' }, 'Your list is saved on this device only. Keep a backup file somewhere else in case you lose or reset it.'),
+    h('div', { className: 'row' },
+      h('button', { className: 'btn', disabled: !library.size, onclick: backup }, 'Save a backup'),
+      h('button', { className: 'btn', onclick: () => file.click() }, 'Restore a backup'), file));
+}
+
+const CREDITS = [
+  ['AniList', 'https://anilist.co', 'Anime and manga, trailers and fan recommendations'],
+  ['TVmaze', 'https://www.tvmaze.com', 'TV shows, under the CC BY-SA license'],
+  ['Wikipedia', 'https://www.wikipedia.org', 'Movies and similar titles, under the CC BY-SA license'],
+  ['Wikidata', 'https://www.wikidata.org', 'Which movies, books and shows belong together'],
+  ['Open Library', 'https://openlibrary.org', 'Books'],
+  ['YouTube', 'https://www.youtube.com', 'Plays the trailers'],
+];
+function openInfo() {
+  openSheet(
+    h('h1', { id: 'sheet-title' }, 'Info'),
+    h('p', {}, 'Next Up is a personal, non-commercial app. Titles, descriptions and pictures come from these sites:'),
+    h('ul', { className: 'todo' }, CREDITS.map(([name, url, what]) => h('li', {}, h('span', {},
+      h('a', { href: url, target: '_blank', rel: 'noopener' }, name), h('span', { className: 'meta' }, what))))),
+    h('p', { className: 'soft' }, 'Artwork and trailers belong to their owners. This app isn’t connected to or endorsed by any of these sites.'));
+}
+
 function openMenu() {
-  const link = (text, current, change, screen) =>
-    h('button', { 'aria-current': String(!!current), onclick: () => { menu.close(); Object.assign(state, change); go(screen); } }, text);
-  const inBrowse = state.view === 'browse';
-  menu.replaceChildren(...[
+  const link = (text, open) => h('button', { onclick: () => { menu.close(); open(); } }, text);
+  menu.replaceChildren(
     h('button', { className: 'round', 'aria-label': 'Close menu', onclick: () => menu.close() }, '✕'),
-    h('h2', {}, 'Browse'),
-    Object.entries(KINDS).map(([kind, name]) => link(name, inBrowse && state.kind === kind, { kind, q: '', genre: '', years: '' }, 'browse')),
-    h('h2', {}, 'My list'),
-    Object.entries(STATUSES).map(([status, name]) => link(name, state.view === 'list' && state.listStatus === status, { listStatus: status, listKind: '', listFilters: {} }, 'list')),
-    h('h2', {}, `${KINDS[state.kind]} by genre`),
-    h('div', { className: 'two' }, genresFor(state.kind).map((genre) => link(genre, inBrowse && state.genre === genre, { genre, q: '', years: '' }, 'browse'))),
-  ].flat());
+    link('Settings', openSettings), link('Info', openInfo));
   menu.showModal();
-  menu.scrollTop = 0;
 }
 $('menu-open').onclick = openMenu;
 menu.addEventListener('click', (e) => { if (e.target === menu) menu.close(); });
 
+applyTheme();
 try {
   for (const e of await store.all('entries')) library.set(e.id, e);
   go(library.size ? 'next' : 'browse');
