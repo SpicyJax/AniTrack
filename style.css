@@ -9,6 +9,7 @@
   --on-accent: light-dark(#ffffff, #2a0f06);
   --anime: #e0603c;
   --manga: #3f8f86;
+  --tv: #b2609e;
   --movie: #d3a02c;
   --book: #6f7fd0;
 }
@@ -42,7 +43,8 @@ button { cursor: pointer; }
 .row select { flex: 1; min-width: 0; }
 .kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
 .pairs { display: grid; grid-template-columns: 1fr 1fr; }
-.kinds .chip { padding: 0 .25rem; }
+.kinds { gap: .35rem; }
+.kinds .chip { padding: 0; font-size: .9rem; }
 .switch { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
 .switch input { width: 1.35rem; height: 1.35rem; margin: 0; accent-color: var(--accent); }
 input[type=search] { width: 100%; font-size: 1rem; }
@@ -61,6 +63,7 @@ input[type=search] { width: 100%; font-size: 1rem; }
 .cover span { position: absolute; inset: .6rem; font-size: .85rem; font-weight: 600; color: var(--soft); overflow: hidden; overflow-wrap: anywhere; }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .anime { --spine: var(--anime); } .manga { --spine: var(--manga); }
+.tv { --spine: var(--tv); }
 .movie { --spine: var(--movie); } .book { --spine: var(--book); }
 .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .875rem; font-weight: 600; line-height: 1.25; margin-top: .45rem; }
 .meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .8rem; line-height: 1.3; color: var(--soft); margin-top: .15rem; }
@@ -103,12 +106,36 @@ a { color: var(--accent); }
 #sheet h1 { font-size: 1.35rem; margin: .4rem 0; overflow-wrap: anywhere; }
 .btn:disabled { opacity: .5; cursor: default; }
 
+.progress { display: flex; align-items: center; gap: .5rem; }
+.progress input { width: 5.5rem; min-height: 2.75rem; text-align: center; font-size: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--bg); }
+.progress .btn { min-width: 2.75rem; }
+.track { display: block; height: .4rem; margin-top: .4rem; border-radius: 4px; background: var(--line); overflow: hidden; }
+.track i { display: block; height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
+.todo { list-style: none; margin: 0; padding: 0; max-width: 40rem; }
+.todo li { display: flex; align-items: center; gap: .75rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.todo .open { display: flex; align-items: center; gap: .75rem; flex: 1; min-width: 0; min-height: 2.75rem; }
+.todo .open > span:last-child { flex: 1; min-width: 0; }
+.todo .cover { flex: 0 0 3rem; }
+.todo .cover span { display: none; }
+.todo .name { margin: 0; }
+
+.step { flex: 0 0 1.5rem; text-align: center; color: var(--soft); font-variant-numeric: tabular-nums; }
+.parts li[aria-current=true] { background: var(--bg); border-radius: .5rem; }
+.parts li[aria-current=true] .name { color: var(--accent); }
+.parts .open:disabled { color: inherit; cursor: default; }
+
+.poster { position: relative; flex: 0 0 7rem; align-self: start; padding: 0; border: 0; background: none; color: inherit; }
+.play { position: absolute; left: 5px; right: 0; bottom: 0; padding: .45rem .25rem; background: rgb(20 24 28 / .85); color: #fff; font-size: .85rem; font-weight: 700; text-align: center; border-radius: 0 0 .4rem 2px; }
+.video { display: block; width: 100%; aspect-ratio: 16/9; border: 0; border-radius: .5rem; background: #000; }
+
 /* One measure per chart, so one colour. Every bar carries its own number. */
 .tiles { display: flex; gap: 2.5rem; margin: 1rem 0; }
 .tiles dt { color: var(--soft); font-size: .875rem; }
 .tiles dd { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
 .bars { border-collapse: collapse; width: 100%; max-width: 40rem; }
 .bars th { font-weight: 400; text-align: left; white-space: nowrap; padding: .3rem .75rem .3rem 0; }
+.bars tbody tr { cursor: pointer; }
+.bars th button { min-height: 2.25rem; padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: var(--soft); text-underline-offset: .2em; }
 .bars td { padding: .3rem 0; }
 .bars td.wide { width: 100%; }
 .bars td.num { text-align: right; padding-left: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }

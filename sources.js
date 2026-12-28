@@ -1,7 +1,7 @@
 // Where titles come from. None of these need a key or an account.
-//   Anime, manga: AniList    Movies: Wikipedia    Books: Open Library
-// Wikipedia's "more like this" search links the four kinds together.
-import { genresFrom, norm, baseTitle, identity } from './core.js';
+//   Anime, manga: AniList    TV: TVmaze    Movies: Wikipedia    Books: Open Library
+// Wikipedia's "more like this" search links the kinds together.
+import { GENRES, genresFrom, runtimeFrom, norm, baseTitle, identity } from './core.js';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -37,7 +37,7 @@ const plain = (html) =>
 /* ---------- AniList ---------- */
 
 const MEDIA = `id type format isAdult title{romaji english} description genres averageScore
-  startDate{year} coverImage{large} siteUrl`;
+  startDate{year month day} status coverImage{large} siteUrl episodes chapters nextAiringEpisode{episode} trailer{id site} duration`;
 const FORMATS = {
   TV: 'TV', TV_SHORT: 'TV short', MOVIE: 'Movie', SPECIAL: 'Special', OVA: 'OVA', ONA: 'Web series',
   MANGA: 'Manga', NOVEL: 'Light novel', ONE_SHOT: 'One-shot',
@@ -50,6 +50,20 @@ async function anilist(query, variables) {
     body: JSON.stringify({ query, variables }),
   });
   return body.data;
+}
+
+// A running series has no final count yet, but AniList knows which episode is next.
+const extras = (m) => ({
+  total: (m.type === 'ANIME' ? m.episodes : m.chapters) || null,
+  out: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : null,
+  minutes: m.format === 'MOVIE' ? m.duration || null : null,
+  trailer: m.trailer?.site === 'youtube' && /^[\w-]{6,20}$/.test(m.trailer.id) ? m.trailer.id : '',
+});
+
+// Sorts as text. An unknown month or day goes last in its year; no date goes last of all.
+export function releaseKey(d) {
+  const two = (n) => String(n || 99).padStart(2, '0');
+  return `${d?.year || 9999}-${two(d?.month)}-${two(d?.day)}`;
 }
 
 function fromAnilist(m) {
@@ -67,6 +81,9 @@ function fromAnilist(m) {
     synopsis: plain(m.description),
     genres: m.genres || [],
     score: m.averageScore ? m.averageScore / 10 : null,
+    ...extras(m),
+    released: releaseKey(m.startDate),
+    upcoming: m.status === 'NOT_YET_RELEASED',
   };
 }
 // MUSIC entries are single music videos, not something to track.
@@ -111,6 +128,37 @@ async function similarAnilist(id) {
   return [...close.filter(usable).map(fromAnilist), ...votedBy(data.Media), ...close.flatMap(votedBy)];
 }
 
+// Every season, film and special of a series, oldest first. AniList only links
+// neighbours (season 1 to season 2), so follow the links outward from one title.
+const MAIN_LINE = ['SEQUEL', 'PREQUEL', 'PARENT'];
+export async function seriesOf(item) {
+  const type = item.kind === 'anime' ? 'ANIME' : 'MANGA';
+  const found = new Map();
+  const visited = new Set();
+  let next = [Number(item.id.split(':')[1])];
+  const links = (inner) => `relations{edges{relationType(version:2) node{${inner}}}}`;
+  for (let round = 0; next.length && round < 6; round++) {
+    const data = await anilist(
+      `query($ids:[Int]){Page(perPage:50){media(id_in:$ids){${MEDIA} ${links(`${MEDIA} ${links(MEDIA)}`)}}}}`,
+      { ids: next.slice(0, 50) },
+    );
+    const open = new Set();
+    const walk = (m) => {
+      found.set(m.id, m);
+      if (!m.relations) return open.add(m.id);
+      visited.add(m.id);
+      for (const { relationType, node } of m.relations.edges) {
+        if (node.type !== type || !usable(node)) continue;
+        if (MAIN_LINE.includes(relationType)) walk(node);
+        else if (relationType === 'SIDE_STORY' && !found.has(node.id)) found.set(node.id, node);
+      }
+    };
+    data.Page.media.forEach(walk);
+    next = [...open].filter((id) => !visited.has(id));
+  }
+  return [...found.values()].map(fromAnilist).sort((a, b) => a.released.localeCompare(b.released));
+}
+
 // Turn Wikipedia article titles into AniList entries, in one request.
 async function resolveAnilist(titles) {
   if (!titles.length) return [];
@@ -128,10 +176,105 @@ async function resolveAnilist(titles) {
   });
 }
 
+/* ---------- TVmaze ---------- */
+
+const TVMAZE = 'https://api.tvmaze.com';
+const isAnime = (s) => s.genres.includes('Anime'); // those belong under Anime
+
+function fromTvmaze(s) {
+  return {
+    id: `tvmaze:${s.id}`,
+    kind: 'tv',
+    title: s.name,
+    alt: '',
+    format: 'TV show',
+    year: Number(s.premiered?.slice(0, 4)) || null,
+    cover: s.image?.medium || '',
+    url: `https://www.tvmaze.com/shows/${s.id}`,
+    wiki: '',
+    synopsis: plain(s.summary),
+    genres: genresFrom(s.genres.join('. ')),
+    score: s.rating?.average || null,
+  };
+}
+
+// TVmaze has no popularity list to ask for, so tv.json holds one (tools/build-tv.mjs).
+let popular;
+function popularShows() {
+  popular ??= getJson('tv.json').then((rows) =>
+    rows.map(([id, title, year, genres, score, image]) => ({
+      id: `tvmaze:${id}`, kind: 'tv', title, alt: '', format: 'TV show', year,
+      cover: `https://static.tvmaze.com/uploads/images/${image}`,
+      url: `https://www.tvmaze.com/shows/${id}`, wiki: '', synopsis: '', genres, score,
+    })));
+  popular.catch(() => { popular = undefined; });
+  return popular;
+}
+
+// Shows with an episode out yesterday: complete listings everywhere, whatever the time zone.
+async function airingShows() {
+  const day = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const lists = await Promise.all([`/schedule?country=US&date=${day}`, `/schedule/web?date=${day}`].map((path) => getJson(TVMAZE + path)));
+  const shows = new Map(lists.flat().map((e) => e.show || e._embedded.show).map((s) => [s.id, s]));
+  return [...shows.values()]
+    .filter((s) => !isAnime(s) && !['News', 'Sports', 'Talk Show'].includes(s.type))
+    .sort((a, b) => b.weight - a.weight)
+    .map(fromTvmaze);
+}
+
+async function browseTv({ q, genre, sort, page }) {
+  let items;
+  if (q) items = (await getJson(`${TVMAZE}/search/shows?${new URLSearchParams({ q })}`)).map((r) => r.show).filter((s) => !isAnime(s)).map(fromTvmaze);
+  else if (sort === 'trending') items = await airingShows();
+  else items = await popularShows();
+  if (genre) items = items.filter((i) => i.genres.includes(genre));
+  if (!q && sort === 'top') items = [...items].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  return { items: items.slice((page - 1) * 30, page * 30), more: items.length > page * 30 };
+}
+
+// Swap a Wikipedia article for the matching TVmaze show, which has a poster.
+async function resolveTv(pages) {
+  const shows = await popularShows();
+  return pages.map((p) => {
+    const item = fromWikipedia(p, 'tv');
+    const same = shows.filter((s) => norm(s.title) === norm(item.title));
+    return same.find((s) => item.year && Math.abs(s.year - item.year) <= 1) || (same.length === 1 ? same[0] : item);
+  });
+}
+
+// Well-known shows sharing the most genres, for titles with few close matches.
+async function tvByGenre(genres) {
+  const mine = genres.filter((g) => GENRES.includes(g));
+  if (!mine.length) return [];
+  const shared = (s) => s.genres.filter((g) => mine.includes(g)).length;
+  return (await popularShows())
+    .filter((s) => shared(s) >= Math.min(2, mine.length) && s.score >= 7.5)
+    .sort((a, b) => shared(b) - shared(a) || b.score - a.score)
+    .slice(0, 10);
+}
+
+async function tvInfo(item) {
+  const path = item.id.startsWith('tvmaze:')
+    ? `/shows/${item.id.split(':')[1]}?embed=episodes`
+    : `/singlesearch/shows?${new URLSearchParams({ q: item.title, embed: 'episodes' })}`;
+  const s = await getJson(TVMAZE + path);
+  if (norm(s.name) !== norm(item.title)) return {}; // the search settled for another show
+  const out = s._embedded.episodes.filter((e) => e.airstamp && Date.parse(e.airstamp) <= Date.now());
+  const seasons = {};
+  for (const e of out) seasons[e.season] = (seasons[e.season] || 0) + 1;
+  return {
+    synopsis: item.synopsis || plain(s.summary),
+    total: s.status === 'Ended' ? out.length || null : null,
+    out: out.length || null,
+    seasons: Object.values(seasons),
+  };
+}
+
 /* ---------- Wikipedia ---------- */
 
-const BOXES = { movie: 'Infobox film', book: 'Infobox book', animanga: 'Infobox animanga/Header' };
+const BOXES = { movie: 'Infobox film', tv: 'Infobox television', book: 'Infobox book', animanga: 'Infobox animanga/Header' };
 const NOT_A_TITLE = {
+  tv: /anime|manga|\bnews|talk show|newspaper|contest|award|television film|\bfilm by\b|web ?series|franchise|aftershow|\blist of\b/i,
   movie: /film series|franchise|cancelled|unproduced|\blist of\b|trilogy/i,
   book: /\b(film|manga|anime|video game|franchise|magazine|comic|graphic novel|television)\b|\blist of\b|series/i,
   animanga: /\blist of\b/i,
@@ -168,7 +311,7 @@ function fromWikipedia(p, kind) {
     kind,
     title: p.title.replace(/ \([^)]*\)$/, ''),
     alt: '',
-    format: kind === 'movie' ? 'Movie' : 'Book',
+    format: { movie: 'Movie', tv: 'TV show', book: 'Book' }[kind],
     year: Number(about.match(/\b(1[5-9]|20)\d\d\b/)?.[0]) || null,
     cover: p.thumbnail?.source || '',
     url: `https://en.wikipedia.org/?curid=${p.pageid}`,
@@ -194,7 +337,7 @@ async function browseMovies({ q, genre, page }) {
 // The Wikipedia article for something found on AniList or Open Library.
 async function findArticle(item) {
   if (item.wiki) return item.wiki;
-  const box = item.kind === 'book' ? 'book' : item.format === 'Movie' ? 'movie' : 'animanga';
+  const box = item.kind === 'book' || item.kind === 'tv' ? item.kind : item.format === 'Movie' ? 'movie' : 'animanga';
   for (const name of [item.title, item.alt].filter(Boolean).map(baseTitle)) {
     const { pages } = await wikipedia(name.replace(/[^\p{L}\p{N}'’ ]/gu, ' '), box);
     const want = norm(name);
@@ -242,9 +385,28 @@ async function browseBooks({ q, genre, sort, page }) {
   return { items, more: page * 30 < body.numFound };
 }
 
+// Details that search results leave out: the description, or how long a series is.
+export async function loadInfo(item) {
+  if (item.kind === 'tv') return tvInfo(item);
+  if (item.kind === 'movie') return { minutes: await movieRuntime(item) };
+  if (item.id.startsWith('anilist:')) {
+    const data = await anilist('query($id:Int){Media(id:$id){type episodes chapters nextAiringEpisode{episode} trailer{id site} format duration}}', { id: Number(item.id.split(':')[1]) });
+    return extras(data.Media);
+  }
+  return item.id.startsWith('openlibrary:') && !item.synopsis ? { synopsis: await bookSynopsis(item) } : {};
+}
+
+async function movieRuntime(item) {
+  const params = new URLSearchParams({
+    action: 'query', format: 'json', formatversion: '2', origin: '*',
+    pageids: item.id.split(':')[1], prop: 'revisions', rvprop: 'content', rvslots: 'main', rvsection: '0',
+  });
+  const body = await wikiJson(`https://en.wikipedia.org/w/api.php?${params}`);
+  return runtimeFrom(body.query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content || '');
+}
+
 // Open Library keeps descriptions apart from search results.
-export async function loadSynopsis(item) {
-  if (item.synopsis || !item.id.startsWith('openlibrary:')) return item.synopsis;
+async function bookSynopsis(item) {
   const work = await getJson(`https://openlibrary.org/works/${item.id.split(':')[1]}.json`);
   const d = work.description;
   return plain(typeof d === 'string' ? d : d?.value).split(/\n-{3,}|\n\(\[source/i)[0];
@@ -253,7 +415,7 @@ export async function loadSynopsis(item) {
 /* ---------- Used by the app ---------- */
 
 export function browse(options) {
-  const by = { anime: browseAnilist, manga: browseAnilist, movie: browseMovies, book: browseBooks };
+  const by = { anime: browseAnilist, manga: browseAnilist, tv: browseTv, movie: browseMovies, book: browseBooks };
   return by[options.kind](options);
 }
 
@@ -277,6 +439,10 @@ export async function similar(item) {
       }),
     );
   }
+  jobs.push(like('tv').then(async (pages) => {
+    const close = await resolveTv(pages || []);
+    return item.kind === 'tv' && close.length > 5 ? close : [...close.slice(0, 5), ...(await tvByGenre(item.genres))];
+  }));
   if (!item.id.startsWith('anilist:')) {
     jobs.push(like('animanga').then((pages) => resolveAnilist((pages || []).slice(0, 8).map((p) => p.title.replace(/ \([^)]*\)$/, '')))));
   }

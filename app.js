@@ -1,10 +1,12 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, surprise, stats, readBackup, writeBackup } from './core.js';
-import { browse, similar, loadSynopsis } from './sources.js';
+import { KINDS, STATUSES, GENRES, identity, pickSources, rank, surprise, stats, UNITS, clampProgress, progressText, duration, readBackup, writeBackup } from './core.js';
+import { browse, similar, loadInfo, seriesOf } from './sources.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 const detail = $('detail');
+// Kept by reference: redrawing a dialog that holds it takes it off the page.
+const toastBox = $('toast');
 const sheet = $('sheet'); // small menus: reasons and Surprise me
 const library = new Map();
 const state = { view: 'next', kind: 'anime', q: '', genre: '', sort: 'popular', listKind: '', listStatus: 'done' };
@@ -23,10 +25,10 @@ function h(tag, props = {}, ...children) {
 let toastTimer;
 function toast(message, action, onAction) {
   clearTimeout(toastTimer);
-  const clear = () => $('toast').replaceChildren();
+  const clear = () => toastBox.replaceChildren();
   // An open dialog covers the page, so the message has to live inside it.
-  [sheet, detail, document.body].find((el) => el === document.body || el.open).append($('toast'));
-  $('toast').replaceChildren(message, ...(action ? [h('button', { onclick: () => { clear(); onAction(); } }, action)] : []));
+  [sheet, detail, document.body].find((el) => el === document.body || el.open).append(toastBox);
+  toastBox.replaceChildren(message, ...(action ? [h('button', { onclick: () => { clear(); onAction(); } }, action)] : []));
   toastTimer = setTimeout(clear, 6000);
 }
 
@@ -142,7 +144,7 @@ function openSurprise() {
   openSheet(
     h('h1', { id: 'sheet-title' }, 'Surprise me'),
     chips({ '': 'Either', want: 'My want list', fresh: 'New to me' }, luck.from, set('from'), 'row kinds', 'Pick from'),
-    chips({ '': 'All', ...KINDS }, luck.kind, set('kind'), 'row kinds', 'Format'),
+    chips({ '': 'All', ...TABS }, luck.kind, set('kind'), 'row kinds', 'Format'),
     item
       ? h('div', { className: 'head' }, cover(item), h('div', {},
         h('h2', {}, item.title),
@@ -159,7 +161,7 @@ function openSurprise() {
 /* ---------- Recommendations ---------- */
 
 const TWO_WEEKS = 14 * 864e5;
-const FORMAT = 2; // raise when saved matches gain new fields, so old ones are fetched again
+const FORMAT = 3; // raise when saved matches gain new fields, so old ones are fetched again
 async function similarTo(item) {
   const kept = await store.get('similar', item.id);
   if (kept?.v === FORMAT && Date.now() - kept.at < TWO_WEEKS) return kept.items;
@@ -171,6 +173,16 @@ async function similarTo(item) {
     if (kept) return kept.items;
     throw error;
   }
+}
+
+async function seriesFor(item) {
+  const key = (id) => `series:${id}`;
+  const kept = await store.get('similar', key(item.id));
+  if (kept && Date.now() - kept.at < TWO_WEEKS / 2) return kept.items;
+  const items = await seriesOf(item);
+  // One lookup covers the whole series, whichever part is opened next.
+  await store.put('similar', ...items.map((i) => ({ id: key(i.id), at: Date.now(), items }))).catch(() => {});
+  return items;
 }
 
 /* ---------- Shared pieces ---------- */
@@ -185,6 +197,7 @@ function cover(item) {
   return box;
 }
 
+const TABS = { ...KINDS, tv: 'TV' }; // short enough for a row of buttons
 const facts = (item) => [item.format, item.year].filter(Boolean).join(', ');
 
 function card(item, meta = facts(item), canTurnDown = false) {
@@ -244,7 +257,7 @@ async function showNext(turn) {
     view.append(
       h('p', {}, entries.length
         ? 'Recommendations come from titles you finished and rated 6 or higher, or haven’t rated yet. Add one to get started.'
-        : 'Add a few titles you’ve already finished. Recommendations for anime, manga, movies and books will appear here.'),
+        : 'Add a few titles you’ve already finished. Recommendations for anime, manga, TV shows, movies and books will appear here.'),
       h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
     return;
   }
@@ -291,7 +304,7 @@ function drawRails(box, picks) {
 /* ---------- Browse ---------- */
 
 const SORTS = { popular: 'Most popular', top: 'Highest rated', trending: 'Trending now' };
-const SORTS_FOR = { anime: ['popular', 'top', 'trending'], manga: ['popular', 'top', 'trending'], movie: ['popular'], book: ['popular', 'top'] };
+const SORTS_FOR = { anime: ['popular', 'top', 'trending'], manga: ['popular', 'top', 'trending'], tv: ['popular', 'top', 'trending'], movie: ['popular'], book: ['popular', 'top'] };
 
 function showBrowse() {
   const results = h('div');
@@ -350,7 +363,7 @@ function showBrowse() {
     const sorts = SORTS_FOR[state.kind];
     if (!sorts.includes(state.sort)) state.sort = 'popular';
     controls.replaceChildren(
-      chips(KINDS, state.kind, (kind) => { state.kind = kind; drawControls(); load(); }, 'row kinds', 'Format'),
+      chips(TABS, state.kind, (kind) => { state.kind = kind; drawControls(); load(); }, 'row kinds', 'Format'),
       h('div', { className: 'row' },
         select('Genre', [['', 'All genres'], ...genresFor(state.kind).map((g) => [g, g])], 'genre'),
         sorts.length > 1 && select('Order', sorts.map((s) => [s, SORTS[s]]), 'sort')),
@@ -390,15 +403,16 @@ function showList() {
   view.replaceChildren(
     h('h1', {}, 'My list'),
     chips(STATUSES, state.listStatus, (s) => { state.listStatus = s; showList(); }, 'row pairs', 'Status'),
-    chips({ '': 'All', ...KINDS }, state.listKind, (k) => { state.listKind = k; showList(); }, 'row kinds', 'Format'),
-    mine.length ? cards('grid', mine, state.listStatus === 'no' ? whyNot : undefined) : h('p', {}, state.listStatus === 'no'
+    chips({ '': 'All', ...TABS }, state.listKind, (k) => { state.listKind = k; showList(); }, 'row kinds', 'Format'),
+    mine.length ? cards('grid', mine, { no: whyNot, doing: progressText }[state.listStatus]) : h('p', {}, state.listStatus === 'no'
       ? 'Nothing here. Titles you turn down in For you are kept here, so you can change your mind.'
       : 'Nothing here yet. Find a title in Browse and add it.'),
     h('h2', {}, 'Backup'),
     h('p', { className: 'soft' }, 'Your list is saved on this device only. Keep a backup file somewhere else in case you lose or reset it.'),
     h('div', { className: 'row' },
       h('button', { className: 'btn', disabled: !library.size, onclick: backup }, 'Save a backup'),
-      h('button', { className: 'btn', onclick: () => file.click() }, 'Restore a backup'), file));
+      h('button', { className: 'btn', onclick: () => file.click() }, 'Restore a backup'), file),
+    h('p', { className: 'soft' }, 'Titles come from AniList, TVmaze, Wikipedia and Open Library.'));
 }
 
 async function backup() {
@@ -433,13 +447,64 @@ async function restore(input) {
   input.value = '';
 }
 
+/* ---------- Progress ---------- */
+
+// Moves an entry to episode or chapter `n`; reaching the final one finishes it.
+async function setProgress(entry, n) {
+  const progress = clampProgress(entry, n);
+  const finished = progress > 0 && progress === entry.total;
+  const saved = await save(entry, { progress, ...(finished && { status: 'done' }) });
+  if (saved && finished) toast(`Finished ${entry.title}`, 'Rate it', () => openDetail(entry));
+  return saved;
+}
+
+// Keeps what loadInfo learned without moving the title to the top of the list.
+async function keepInfo(item, info) {
+  Object.assign(item, info);
+  const entry = library.get(item.id);
+  if (!entry || Object.entries(info).every(([k, v]) => JSON.stringify(entry[k]) === JSON.stringify(v))) return;
+  Object.assign(entry, info);
+  await store.put('entries', entry);
+}
+
+function track(entry) {
+  const end = entry.total ?? entry.out;
+  return end ? h('span', { className: 'track' }, h('i', { style: `width:${Math.min(100, ((entry.progress || 0) / end) * 100)}%` })) : '';
+}
+
 /* ---------- Stats ---------- */
+
+function showUnfinished() {
+  const list = [...library.values()].filter((e) => e.status === 'doing').sort((a, b) => b.updated - a.updated);
+  return [
+    h('h2', {}, 'Not finished yet'),
+    list.length
+      ? h('ul', { className: 'todo' }, list.map((e) => h('li', {},
+        h('button', { className: 'open', onclick: () => openDetail(e) }, cover(e),
+          h('span', {}, h('span', { className: 'name' }, e.title), h('span', { className: 'meta' }, progressText(e)), track(e))),
+        UNITS[e.kind] && h('button', {
+          className: 'btn', 'aria-label': `Add one ${UNITS[e.kind].toLowerCase()} to ${e.title}`,
+          onclick: async () => { await setProgress(e, (e.progress || 0) + 1); showStats(); },
+        }, '+1'))))
+      : h('p', { className: 'soft' }, 'Nothing in progress. Open a title and choose Watching or Reading to track it here.'),
+  ];
+}
+
+function openGenre(name) {
+  const list = [...library.values()].filter((e) => e.status === 'done' && e.genres.includes(name)).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+  openSheet(
+    h('h1', { id: 'sheet-title' }, name),
+    h('p', { className: 'soft' }, `${list.length} finished, highest rated first`),
+    cards('grid', list, (e) => [KIND_NAME[e.kind], e.year].filter(Boolean).join(', ')));
+}
+
 
 function showStats() {
   const s = stats([...library.values()]);
   view.replaceChildren(h('h1', {}, 'Your stats'));
+  view.append(...showUnfinished());
   if (!s.finished) {
-    view.append(h('p', {}, 'Finish and rate a few titles, and your top genres and ratings will appear here.'),
+    view.append(h('h2', {}, 'Finished'), h('p', {}, 'Finish and rate a few titles, and your top genres and ratings will appear here.'),
       h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
     return;
   }
@@ -453,12 +518,13 @@ function showStats() {
     s.genres.length
       ? h('table', { className: 'bars' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Genre'), h('th', { colSpan: 2, className: 'num' }, 'Finished'), h('th', { className: 'num' }, 'Your average'))),
-        h('tbody', {}, s.genres.slice(0, 8).map((g) => h('tr', {},
-          h('th', { scope: 'row' }, g.name),
+        h('tbody', {}, s.genres.slice(0, state.allGenres ? undefined : 8).map((g) => h('tr', { onclick: () => openGenre(g.name) },
+          h('th', { scope: 'row' }, h('button', {}, g.name)),
           h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(g.count / most) * 100}%` })),
           h('td', { className: 'num' }, String(g.count)),
           h('td', { className: 'num' }, g.average == null ? '–' : g.average.toFixed(1))))))
       : h('p', {}, 'The titles you’ve finished don’t list any genres.'),
+    s.genres.length > 8 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { state.allGenres = !state.allGenres; showStats(); } }, state.allGenres ? 'Show fewer genres' : 'Show all genres')) : '',
     h('h2', {}, 'Your ratings'),
     s.rated
       ? h('ol', { className: 'columns' }, s.ratings.map((n, i) => h('li', {},
@@ -472,13 +538,36 @@ function showStats() {
 
 /* ---------- One title ---------- */
 
-const KIND_NAME = { anime: 'Anime', manga: 'Manga', movie: 'Movie', book: 'Book' };
+const KIND_NAME = { anime: 'Anime', manga: 'Manga', tv: 'TV show', movie: 'Movie', book: 'Book' };
+// Tapping the picture plays the trailer. Nothing loads from YouTube before that.
+// Only AniList names an exact video, so other titles open a YouTube search.
+function trailer(item) {
+  const label = h('span', { className: 'play' }, '▶ Trailer');
+  if (item.kind === 'manga' || item.kind === 'book') return { picture: cover(item), player: '' };
+  const player = h('div');
+  const words = [item.title, item.kind !== 'anime' && item.year, KIND_NAME[item.kind].toLowerCase(), 'trailer'].filter(Boolean).join(' ');
+  const search = `https://www.youtube.com/results?${new URLSearchParams({ search_query: words })}`;
+  if (!item.trailer) {
+    return { player, picture: h('a', { className: 'poster', href: search, target: '_blank', rel: 'noopener', 'aria-label': `Find the ${item.title} trailer on YouTube` }, cover(item), label) };
+  }
+  const play = () => player.replaceChildren(
+    h('iframe', {
+      className: 'video', title: `${item.title} trailer`, allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowFullscreen: true,
+      referrerPolicy: 'strict-origin-when-cross-origin', // YouTube refuses to play without a referrer
+      src: `https://www.youtube-nocookie.com/embed/${item.trailer}?autoplay=1&playsinline=1&rel=0`,
+    }),
+    h('p', {}, h('a', { href: `https://www.youtube.com/watch?v=${item.trailer}`, target: '_blank', rel: 'noopener' }, 'Won’t play? Open it on YouTube')));
+  return { player, picture: h('button', { className: 'poster', 'aria-label': `Play the ${item.title} trailer`, onclick: play }, cover(item), label) };
+}
+
 let detailTurn = 0;
 let redrawDetail = () => {};
 function openDetail(item) {
+  if (sheet.open) sheet.close();
   const turn = ++detailTurn;
   const actions = h('div');
   const more = h('div');
+  const series = h('div');
   const synopsis = h('p', { className: 'synopsis' }, item.synopsis);
 
   const update = async (changes) => {
@@ -490,6 +579,7 @@ function openDetail(item) {
     actions.replaceChildren(
       h('fieldset', {}, h('legend', {}, 'Status'),
         chips({ done: 'Finished', doing: reading ? 'Reading' : 'Watching', want: reading ? 'Want to read' : 'Want to watch' }, entry?.status, (status) => update({ status }), 'row', 'Status')),
+      entry?.status === 'doing' && UNITS[entry.kind] ? progressBox(entry) : '',
       h('fieldset', {}, h('legend', {}, 'Your rating'),
         chips(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, String(i + 1)])), entry?.rating, (n) =>
           update({ rating: entry?.rating === Number(n) ? null : Number(n), ...(entry && entry.status !== 'no' ? {} : { status: 'done' }) }), 'rate', 'Rating out of 10')),
@@ -497,7 +587,46 @@ function openDetail(item) {
       h('div', { className: 'row' },
         entry && h('button', { className: 'btn', onclick: async () => { await drop(entry); draw(); } }, entry.status === 'no' ? 'Allow suggestions again' : 'Remove from my list'),
         (!entry || entry.status === 'want') && h('button', { className: 'btn', onclick: () => askWhy(item) }, 'Not interested')));
+    drawSeries();
     if (entry?.status === 'done' && !more.hasChildNodes()) showSimilar();
+  };
+  const progressBox = (entry) => {
+    const unit = UNITS[entry.kind];
+    const move = async (n) => { if (await setProgress(entry, n)) draw(); };
+    const at = entry.progress || 0;
+    const box = h('input', { type: 'number', inputMode: 'numeric', min: 0, value: at, 'aria-label': `${unit} you’re on`, onchange: () => move(Number(box.value)) });
+    return h('fieldset', {}, h('legend', {}, 'Progress'),
+      h('div', { className: 'progress' },
+        h('button', { className: 'btn', disabled: !at, 'aria-label': `Back one ${unit.toLowerCase()}`, onclick: () => move(at - 1) }, '−'),
+        box,
+        h('button', { className: 'btn', 'aria-label': `Forward one ${unit.toLowerCase()}`, onclick: () => move(at + 1) }, '+1')),
+      h('p', { className: 'soft' }, progressText(entry)), track(entry));
+  };
+  let parts = [];
+  const drawSeries = () => {
+    if (parts.length < 2) return;
+    const here = parts.findIndex((p) => p.id === item.id);
+    series.replaceChildren(
+      h('h2', {}, item.kind === 'anime' ? 'Watch order' : 'Reading order'),
+      h('p', { className: 'soft' }, `In order of release. This is ${here + 1} of ${parts.length}.`),
+      h('ol', { className: 'todo parts' }, parts.map((p, i) => {
+        const entry = library.get(p.id);
+        const status = entry && (entry.status === 'doing' ? progressText(entry) : STATUSES[entry.status] + (entry.rating ? `, rated ${entry.rating}` : ''));
+        return h('li', { 'aria-current': String(i === here) },
+          h('button', { className: 'open', disabled: i === here, onclick: () => openDetail(p) },
+            h('span', { className: 'step' }, String(i + 1)), cover(p),
+            h('span', {}, h('span', { className: 'name' }, p.title),
+              h('span', { className: 'meta' }, [p.format, p.upcoming ? `not out yet${p.year ? ` (${p.year})` : ''}` : p.year].filter(Boolean).join(', ')),
+              status && h('span', { className: 'meta' }, status))));
+      })));
+  };
+  const showSeries = async () => {
+    try {
+      parts = await seriesFor(item);
+      if (turn === detailTurn) drawSeries();
+    } catch (error) {
+      if (turn === detailTurn) series.replaceChildren(h('h2', {}, 'Watch order'), problem(error, showSeries));
+    }
   };
   const showSimilar = async () => {
     more.replaceChildren(h('p', { className: 'soft', role: 'status' }, 'Finding similar titles…'));
@@ -523,34 +652,45 @@ function openDetail(item) {
     }
   };
 
+  const lengthLine = h('p', { className: 'soft' });
+  const drawFacts = () => { lengthLine.textContent = [facts(item), item.minutes && duration(item.minutes)].filter(Boolean).join(', '); };
+  const about = h('div', {},
+    h('h1', { id: 'detail-title' }, item.title),
+    item.alt && h('p', { className: 'soft' }, item.alt),
+    lengthLine,
+    item.genres.length > 0 && h('p', {}, item.genres.join(', ')),
+    item.score && h('p', {}, `Average score: ${item.score.toFixed(1)} out of 10`));
+  const top = h('div');
+  const drawTop = () => {
+    const { picture, player } = trailer(item);
+    top.replaceChildren(h('div', { className: 'head' }, picture, about), player);
+  };
   detail.replaceChildren(
     h('button', { className: 'btn close', onclick: () => detail.close() }, 'Close'),
-    h('div', { className: 'head' }, cover(item), h('div', {},
-      h('h1', { id: 'detail-title' }, item.title),
-      item.alt && h('p', { className: 'soft' }, item.alt),
-      h('p', { className: 'soft' }, facts(item)),
-      item.genres.length > 0 && h('p', {}, item.genres.join(', ')),
-      item.score && h('p', {}, `Average score: ${item.score.toFixed(1)} out of 10`))),
-    actions, h('h2', {}, 'About'), synopsis,
-    item.url && h('p', {}, h('a', { href: item.url, target: '_blank', rel: 'noopener' }, `Read more on ${{ anilist: 'AniList', wiki: 'Wikipedia', openlibrary: 'Open Library' }[item.id.split(':')[0]]}`)),
+    top,
+    actions, series, h('h2', {}, 'About'), synopsis,
+    item.url && h('p', {}, h('a', { href: item.url, target: '_blank', rel: 'noopener' }, `Read more on ${{ anilist: 'AniList', tvmaze: 'TVmaze', wiki: 'Wikipedia', openlibrary: 'Open Library' }[item.id.split(':')[0]]}`)),
     more);
   redrawDetail = draw;
+  drawFacts();
+  drawTop();
   draw();
+  if (item.id.startsWith('anilist:')) showSeries();
   if (!entryFor(item)) more.append(h('button', { className: 'btn', onclick: showSimilar }, 'Find similar titles'));
-  if (!item.synopsis) {
-    synopsis.textContent = 'Loading…';
-    loadSynopsis(item).then(
-      async (text) => {
-        synopsis.textContent = text || 'No description available.';
-        if (!text) return;
-        item.synopsis = text;
-        const entry = library.get(item.id);
-        if (entry && !entry.synopsis) {
-          entry.synopsis = text;
-          await store.put('entries', entry);
-        }
+  // Series lengths change while a show is running, so look again for anything in progress.
+  if (!item.synopsis || item.kind === 'tv' || (item.kind === 'movie' && item.minutes === undefined) || (UNITS[item.kind] && (item.total === undefined || item.trailer === undefined || entryFor(item)?.status === 'doing'))) {
+    if (!item.synopsis) synopsis.textContent = 'Loading…';
+    loadInfo(item).then(
+      async (info) => {
+        const before = item.trailer;
+        await keepInfo(item, info);
+        if (turn !== detailTurn) return;
+        drawFacts();
+        if (item.trailer && !before) drawTop();
+        synopsis.textContent = item.synopsis || 'No description available.';
+        if (entryFor(item)?.status === 'doing' && !actions.contains(document.activeElement)) draw();
       },
-      () => { synopsis.textContent = 'Could not load the description.'; });
+      () => { if (!item.synopsis) synopsis.textContent = 'Could not load the description.'; });
   }
   if (!detail.open) detail.showModal();
   detail.scrollTop = 0;
@@ -559,12 +699,13 @@ function openDetail(item) {
 detail.addEventListener('click', (e) => { if (e.target === detail) detail.close(); });
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
 sheet.addEventListener('close', () => {
-  (detail.open ? detail : document.body).append($('toast'));
+  (detail.open ? detail : document.body).append(toastBox);
   redrawAll();
 });
 detail.addEventListener('close', () => {
   detailTurn++;
-  document.body.append($('toast'));
+  detail.querySelector('iframe')?.remove(); // stop the sound
+  document.body.append(toastBox);
   refresh();
 });
 

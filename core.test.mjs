@@ -1,7 +1,8 @@
 // Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, readBackup, writeBackup } from './core.js';
+import { norm, baseTitle, genresFrom, identity, pickSources, rank, blocker, surprise, stats, clampProgress, progressText, runtimeFrom, duration, readBackup, writeBackup } from './core.js';
+import { releaseKey } from './sources.js';
 
 const item = (id, extra = {}) => ({ id, kind: 'anime', title: id, alt: '', format: 'TV', genres: [], ...extra });
 const entry = (id, rating, extra = {}) => ({ ...item(id), status: 'done', rating, updated: 1, ...extra });
@@ -117,9 +118,45 @@ test('stats count finished titles only', () => {
   assert.equal(stats([]).average, null);
 });
 
+test('progress reads naturally and stays in range', () => {
+  const e = (extra) => ({ kind: 'anime', progress: 5, ...extra });
+  assert.equal(progressText(e({ total: 24 })), 'Episode 5 of 24');
+  assert.equal(progressText(e({ total: 24, progress: 0 })), 'Not started, 24 episodes');
+  assert.equal(progressText(e({ out: 1180 })), 'Episode 5, 1180 out so far');
+  assert.equal(progressText(e({ kind: 'manga' })), 'Chapter 5');
+  assert.equal(progressText(e({ kind: 'movie' })), 'In progress');
+  const tv = (progress) => progressText({ kind: 'tv', progress, total: 20, seasons: [7, 13] });
+  assert.equal(tv(7), 'Episode 7 (season 1, episode 7) of 20');
+  assert.equal(tv(8), 'Episode 8 (season 2, episode 1) of 20');
+  assert.equal(clampProgress({ total: 24 }, 30), 24);
+  assert.equal(clampProgress({ out: 10 }, 11), 10);
+  assert.equal(clampProgress({}, 500), 500);
+  assert.equal(clampProgress({ total: 24 }, -1), 0);
+  assert.equal(clampProgress({ total: 24 }, NaN), 0);
+});
+
+test('release dates sort oldest first, with unknown dates last', () => {
+  const dates = [{ year: null }, { year: 2023 }, { year: 2023, month: 7, day: 6 }, { year: 2020, month: 10, day: 3 }, { year: 2023, month: 10 }];
+  assert.deepEqual(dates.map(releaseKey).sort(), ['2020-10-03', '2023-07-06', '2023-10-99', '2023-99-99', '9999-99-99']);
+});
+
+test('film running times are read from the infobox', () => {
+  const box = (v) => `{{Infobox film\n| name = X\n| runtime        = ${v}\n| country = Y\n}}`;
+  assert.equal(runtimeFrom(box('169 minutes<ref>{{cite web|title=99 minutes}}</ref>')), 169);
+  assert.equal(runtimeFrom(box(`88 minutes<!-- 87:30 --><ref name=a>{{cite web|title=${'x'.repeat(500)}\n| year = 1994}}</ref><ref name=b />`)), 88);
+  assert.equal(runtimeFrom(box('2 hours 4 minutes')), 124);
+  assert.equal(runtimeFrom(box('{{duration|h=2|m=22}}')), 142);
+  assert.equal(runtimeFrom(box('{{plainlist|\n* 117 minutes (theatrical)\n* 130 minutes\n}}')), 117);
+  assert.equal(runtimeFrom(box('')), null);
+  assert.equal(runtimeFrom('{{Infobox film}}'), null);
+  assert.deepEqual([169, 120, 45].map(duration), ['2 h 49 min', '2 h', '45 min']);
+});
+
 test('backups round-trip and bad data is rejected or cleaned', () => {
   const [back] = readBackup(writeBackup([entry('A', 9, { cover: 'https://x/y.jpg' })]));
   assert.equal(back.rating, 9);
+  const [kept] = readBackup(writeBackup([entry('T', null, { kind: 'tv', status: 'doing', progress: 8, total: 20, out: 20, seasons: [7, 13] })]));
+  assert.deepEqual([kept.progress, kept.total, kept.seasons], [8, 20, [7, 13]]);
   assert.equal(back.cover, 'https://x/y.jpg');
   assert.throws(() => readBackup('nope'));
   assert.throws(() => readBackup('{"entries":[]}'));

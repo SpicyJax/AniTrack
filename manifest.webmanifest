@@ -1,7 +1,7 @@
 {
   "name": "Next Up",
   "short_name": "Next Up",
-  "description": "Track anime, manga, movies and books, and find what to start next.",
+  "description": "Track anime, manga, TV, movies and books, and find what to start next.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

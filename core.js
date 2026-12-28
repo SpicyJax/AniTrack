@@ -1,6 +1,6 @@
 // Pure logic: no network, no DOM. Tested by core.test.mjs.
 
-export const KINDS = { anime: 'Anime', manga: 'Manga', movie: 'Movies', book: 'Books' };
+export const KINDS = { anime: 'Anime', manga: 'Manga', tv: 'TV shows', movie: 'Movies', book: 'Books' };
 export const STATUSES = { done: 'Finished', doing: 'In progress', want: 'Want to', no: 'Not interested' };
 // Why a title was turned down. `series` also hides related titles;
 // `genre` makes similar ones less likely.
@@ -170,6 +170,45 @@ export function surprise({ want, fresh }, { from = '', kind = '', last } = {}, r
   return pool[Math.floor(random() * pool.length)];
 }
 
+// What one step of progress is called; movies and books have none.
+export const UNITS = { anime: 'Episode', tv: 'Episode', manga: 'Chapter' };
+
+// Progress stays within what exists: the final count, or what is out so far.
+export function clampProgress(entry, n) {
+  const most = entry.total ?? entry.out ?? Infinity;
+  return Math.max(0, Math.min(Math.floor(n) || 0, most));
+}
+
+// "Episode 5 of 24", "Episode 12 (season 2, episode 5) of 62", "Chapter 40, 120 out so far"
+export function progressText(entry) {
+  const unit = UNITS[entry.kind];
+  if (!unit) return 'In progress';
+  const n = entry.progress || 0;
+  let left = n;
+  const season = (entry.seasons || []).findIndex((count) => (left > count ? ((left -= count), false) : true));
+  const where = n && season >= 0 && entry.seasons.length > 1 ? ` (season ${season + 1}, episode ${left})` : '';
+  const start = n ? `${unit} ${n}${where}` : 'Not started';
+  if (entry.total) return n ? `${start} of ${entry.total}` : `${start}, ${entry.total} ${unit.toLowerCase()}s`;
+  return entry.out ? `${start}, ${entry.out} out so far` : start;
+}
+
+// The running time in a Wikipedia film infobox, in minutes. Editors write it as
+// "169 minutes", "2 hours 49 minutes" or {{duration|h=2|m=49}}.
+export function runtimeFrom(wikitext) {
+  // Citations go first: they can be long, and hold numbers and line breaks of their own.
+  const clean = wikitext.replace(/<!--[^]*?-->|<ref[^>]*\/>|<ref[^>]*>[^]*?<\/ref>/gi, '');
+  const field = clean.match(/\|\s*runtime\s*=\s*([^]{0,300}?)(?=\n\s*\||\n\}\}|$)/i)?.[1];
+  if (!field) return null;
+  const hours = field.match(/(\d+)\s*(?:hours?|hrs?|h)\b|\bh\s*=\s*(\d+)/i);
+  const minutes = field.match(/(\d+)(?:\.\d+)?(?:\s|&nbsp;)*min|\bm\s*=\s*(\d+)/i);
+  return Number(hours?.[1] ?? hours?.[2] ?? 0) * 60 + Number(minutes?.[1] ?? minutes?.[2] ?? 0) || null;
+}
+
+export function duration(minutes) {
+  const h = Math.floor(minutes / 60);
+  return [h && `${h} h`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' ');
+}
+
 const mean = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
 
 // Everything on the Stats page. Only finished titles count.
@@ -192,6 +231,7 @@ export function stats(library) {
 }
 
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+const count = (v) => (Number.isInteger(v) && v >= 0 && v < 100000 ? v : null);
 const link = (v) => (typeof v === 'string' && v.startsWith('https://') ? v : '');
 
 // Backup files come from outside the app, so rebuild each entry field by field.
@@ -223,6 +263,11 @@ export function readBackup(json) {
       status: e.status,
       rating: Number.isInteger(e.rating) && e.rating >= 1 && e.rating <= 10 ? e.rating : null,
       updated: Number.isFinite(e.updated) ? e.updated : 0,
+      progress: count(e.progress) ?? 0,
+      total: count(e.total),
+      minutes: count(e.minutes) ?? undefined, // undefined: looked up again when opened
+      out: count(e.out),
+      seasons: Array.isArray(e.seasons) ? e.seasons.filter((n) => count(n)).slice(0, 200) : [],
       ...(e.status === 'no' && {
         reason: REASONS.includes(e.reason) ? e.reason : 'title',
         avoid: Array.isArray(e.avoid) ? e.avoid.filter((g) => typeof g === 'string').slice(0, 30) : [],
