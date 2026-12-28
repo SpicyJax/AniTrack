@@ -141,7 +141,7 @@ function sitting(id, mood) {
     <g class="cat-face">${head(id, MOODS[mood].face(id))}</g>${MOODS[mood].extra(id)}</g>`;
 }
 
-// First tap: it sits up in a random mood. Second: it offers Surprise me.
+// A tap makes it sit up in a random mood and offer Surprise me.
 // Another tap, or a while alone, and it goes back to its ball.
 export function playfulCat(surpriseMe) {
   const id = Math.random() < .5 ? 'tabby' : 'ginger';
@@ -160,18 +160,16 @@ export function playfulCat(surpriseMe) {
   box.append(pet, says, offer);
 
   const draw = (inside) => { pet.innerHTML = `<svg viewBox="0 0 150 80" aria-hidden="true">${defs(id)}<g fill="none" stroke-linecap="round" stroke-linejoin="round">${inside}</g></svg>`; };
-  let taps = 0, last, timer;
-  const play = () => { clearTimeout(timer); taps = 0; offer.hidden = true; says.textContent = ''; draw(PLAYING[id]()); };
+  let last, timer;
+  const play = () => { clearTimeout(timer); offer.hidden = true; says.textContent = ''; draw(PLAYING[id]()); };
   pet.onclick = () => {
-    clearTimeout(timer);
-    if (++taps > 2) return play();
-    if (taps === 1) {
-      const moods = Object.keys(MOODS).filter((m) => m !== last);
-      last = moods[Math.floor(Math.random() * moods.length)];
-      draw(sitting(id, last));
-      says.textContent = `The cat ${MOODS[last].says}`;
-    } else offer.hidden = false;
-    timer = setTimeout(play, taps === 1 ? 8000 : 12000);
+    if (!offer.hidden) return play();
+    const moods = Object.keys(MOODS).filter((m) => m !== last);
+    last = moods[Math.floor(Math.random() * moods.length)];
+    draw(sitting(id, last));
+    says.textContent = `The cat ${MOODS[last].says}`;
+    offer.hidden = false;
+    timer = setTimeout(play, 12000);
   };
   offer.onclick = () => { play(); surpriseMe(); };
   play();

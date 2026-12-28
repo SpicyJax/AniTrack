@@ -5,6 +5,10 @@
 const px = (colour, ...boxes) => `<path fill="${colour}" d="${boxes.map((b) => { const [x, y, w, h] = b.split(' '); return `M${x} ${y}h${w}v${h}h-${w}z`; }).join('')}"/>`;
 const SKIN = '#d97757', INK = '#1a1210', BLACK = '#23262f', WHITE = '#f4f7fb', STEEL = '#dfe5ea', GREY = '#8b95a1', RED = '#e0342f', YELLOW = '#ffd23f';
 
+// The Hidden Leaf symbol, traced from Naruto's own headband. Too fine for the grid, so drawn as a line.
+const LEAF = `<path transform="translate(24 16.500) scale(.034) translate(-335 -162)" shape-rendering="geometricPrecision" fill="none" stroke="#2b3038" stroke-width="19"
+  d="M443 73L401 110C380 76 325 72 290 102C272 118 266 135 258 160L228 240C290 250 340 252 368 226C400 196 396 142 358 126C325 114 298 138 302 166C306 194 340 200 350 178M254 178L288 240"/>`;
+
 // `front` goes over the face, `prop` in the hand on the right.
 const COSTUMES = {
   Naruto: {
@@ -12,8 +16,8 @@ const COSTUMES = {
     clothes: px('#ff8a1f', '10 27 28 5') + px(BLACK, '10 27 28 2', '23 29 2 3') + px('#4a525c', '18 27 12 1'),
     front: px(YELLOW, '9 13 30 4', '11 10 4 3', '12 8 2 2', '17 9 4 4', '18 6 2 3', '23 8 4 5', '24 5 2 3', '29 9 4 4', '30 6 2 3', '34 10 4 3', '36 8 2 2', '7 14 2 3', '39 14 2 3', '8 17 2 4', '38 17 2 4')
       + px('#e0a51d', '15 13 1 3', '21 12 1 4', '27 12 1 4', '33 13 1 3')
-      + px(BLACK, '9 16 30 4') + px('#b9c2cc', '16 16 16 4') + px('#e3e9ee', '16 16 16 1')
-      + px('#4a525c', '17 18 1 1', '30 18 1 1', '22 17 4 1', '22 18 1 1', '24 18 1 1', '22 19 3 1', '26 18 1 1')
+      + px(BLACK, '9 13 30 7') + px('#b9c2cc', '14 13 20 7') + px('#dde4ea', '14 13 20 1', '18 14 3 6', '28 14 1 6')
+      + px('#6b757e', '15 14 1 1', '15 16 1 1', '15 18 1 1', '32 14 1 1', '32 16 1 1', '32 18 1 1') + LEAF
       + px('#8f4327', '11 22 3 1', '11 24 3 1', '11 26 3 1', '34 22 3 1', '34 24 3 1', '34 26 3 1'),
     prop: px(GREY, '41 9 1 2', '40 11 3 5', '40 26 3 1', '40 27 1 1', '42 27 1 1', '40 28 3 1') + px('#c7b08a', '41 16 1 10'),
   },
@@ -103,17 +107,13 @@ export function dressedClawd() {
   worn = another(COSTUMES, worn);
   const pet = document.createElement('button');
   pet.className = 'clawd';
-  const stage = document.createElement('span');
-  const caption = document.createElement('span');
-  caption.className = 'meta';
-  caption.textContent = `Clawd as ${worn}`;
-  pet.append(stage, caption);
+  pet.setAttribute('aria-label', `Clawd dressed as ${worn}`);
   const costume = COSTUMES[worn];
   let mood, timer;
   const next = () => {
     clearTimeout(timer);
     mood = another(MOODS, mood);
-    stage.innerHTML = draw(costume, mood);
+    pet.innerHTML = draw(costume, mood);
     timer = setTimeout(() => { if (pet.offsetParent) next(); }, 4500); // stops once the menu is closed
   };
   pet.onclick = next;
