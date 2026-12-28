@@ -35,11 +35,10 @@ svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-wi
 .round { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; border-radius: 50%; background: var(--bg); font-size: 1.05rem; }
 
 /* Wide artwork behind the featured title and at the top of a title page */
-.backdrop { position: relative; overflow: hidden; height: 11rem; background: var(--line); }
+.backdrop { position: relative; overflow: hidden; height: 11rem; -webkit-mask-image: linear-gradient(#000 30%, transparent 98%); mask-image: linear-gradient(#000 30%, transparent 98%); }
 .backdrop img { width: 100%; height: 100%; object-fit: cover; }
 .backdrop .soften { filter: blur(18px); transform: scale(1.25); }
-.backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(transparent 30%, var(--fade, var(--panel)) 98%); }
-.hero { --fade: var(--bg); position: relative; margin: -1.25rem -1rem 1.5rem; }
+.hero { position: relative; margin: -1.25rem -1rem 1.5rem; }
 .hero .backdrop { height: 16rem; }
 .hero-body { position: relative; display: flex; align-items: flex-end; gap: 1rem; margin-top: -8.5rem; padding: 0 1rem; }
 .hero-body .cover { flex: 0 0 8rem; box-shadow: 0 6px 20px rgb(0 0 0 / .45); }
@@ -132,8 +131,12 @@ dialog .chip[aria-pressed=true] { background: var(--ink); }
 /* Pinned in place without pushing the banner aside. */
 #detail .round { float: none; margin: 0 0 -3.75rem auto; background: rgb(15 18 21 / .78); color: #fff; }
 #detail .backdrop { margin: 0 -1rem; }
-#detail .backdrop { background: none; -webkit-mask-image: linear-gradient(#000 30%, transparent 98%); mask-image: linear-gradient(#000 30%, transparent 98%); }
-#detail .backdrop::after { content: none; }
+/* Behind all of For you: the art of the title being looked at */
+.scene { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
+.scene img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(3px) saturate(1.3); transform: scale(1.06); animation: scene .6s ease-out; }
+.scene::after { content: ''; position: absolute; inset: 0; background: light-dark(rgb(243 241 234 / .8), rgb(14 17 20 / .74)); }
+main:has(.scene) { --soft: light-dark(#434b52, #c3cbd2); } /* stays readable over any picture */
+@keyframes scene { from { opacity: 0; } }
 /* Takes no room itself; the picture stays put while the page scrolls over it. */
 .art { position: sticky; top: 0; z-index: -1; height: 0; }
 .art div { position: absolute; inset: -1rem -1rem auto; height: calc(92dvh + 1rem); overflow: hidden; }
@@ -198,6 +201,43 @@ dialog .chip[aria-pressed=true] { background: var(--ink); }
 @keyframes cat-toss { from { transform: translateY(7px); } to { transform: translateY(-14px); } }
 @keyframes cat-doze { 0%, 100% { transform: none; } 70% { transform: translateY(4px) rotate(5deg); } 78% { transform: translateY(-1px); } }
 @keyframes cat-float { from { transform: translateY(3px); } to { transform: translateY(-3px); } }
+
+/* Clawd in the menu, one set of moves per mood; places are in the drawing's own units */
+#menu button.clawd { display: block; width: 15rem; max-width: 100%; margin: 3.5rem auto 0; padding: 0; text-align: center; -webkit-tap-highlight-color: transparent; }
+.clawd svg { display: block; width: 100%; height: auto; stroke: none; overflow: visible; filter: drop-shadow(0 0 .8px #6d5f52); }
+.clawd .meta { display: block; margin-top: .5rem; }
+.clawd-all, .clawd-body { transform-origin: 24px 36px; }
+.clawd-eyes { transform-origin: 24px 23px; }
+.clawd-arm.left { transform-origin: 11px 23.5px; } .clawd-arm.right { transform-origin: 37px 23.5px; }
+.clawd-spark { animation: clawd-spark .5s steps(2, jump-none) infinite alternate; }
+.clawd-float { animation: clawd-float 1.4s ease-in-out infinite alternate; }
+.clawd-float.f2 { animation-delay: -.6s; } .clawd-float.f3 { animation-delay: -1s; }
+.idle .clawd-body { animation: clawd-breathe 1.5s ease-in-out infinite alternate; }
+.idle .clawd-eyes { animation: clawd-look 4.5s infinite; }
+.waving .clawd-body { animation: clawd-sway 1.2s ease-in-out infinite alternate; }
+.waving .left { animation: clawd-wave .35s ease-in-out infinite alternate; }
+.fun.clawd-all { animation: clawd-jump .4s cubic-bezier(.2, .7, .4, 1) infinite alternate; }
+.fun .left { transform: rotate(50deg); } .fun .right { transform: rotate(-20deg); }
+.dancing .clawd-body { animation: clawd-dance .45s ease-in-out infinite alternate; }
+.dancing .left { animation: clawd-groove .45s ease-in-out infinite alternate; }
+.dancing .right { animation: clawd-groove .45s ease-in-out infinite alternate; }
+.dancing .a { animation: clawd-step .45s ease-in-out infinite alternate; } .dancing .b { animation: clawd-step .45s ease-in-out infinite alternate-reverse; }
+.sulking .clawd-body { animation: clawd-sigh 2.2s ease-in-out infinite; }
+.sulking .left { transform: rotate(-35deg); } .sulking .right { transform: rotate(35deg); }
+.sleeping .clawd-body { animation: clawd-sleep 2s ease-in-out infinite alternate; }
+.sleeping .left { transform: rotate(-35deg); } .sleeping .right { transform: rotate(35deg); }
+@keyframes clawd-spark { from { opacity: .15; } }
+@keyframes clawd-float { from { transform: translateY(1px); } to { transform: translateY(-1.5px); } }
+@keyframes clawd-breathe { to { transform: scaleY(.97); } }
+@keyframes clawd-look { 0%, 24%, 58%, 88%, 94%, 100% { transform: none; } 30%, 40% { transform: translateX(-2px); } 46%, 54% { transform: translateX(2px); } 91% { transform: scaleY(.1); } }
+@keyframes clawd-sway { from { transform: rotate(-2deg); } to { transform: rotate(2deg); } }
+@keyframes clawd-wave { from { transform: rotate(25deg); } to { transform: rotate(75deg); } }
+@keyframes clawd-jump { from { transform: scaleY(.92); } to { transform: translateY(-6px); } }
+@keyframes clawd-dance { from { transform: translateX(-2px) rotate(-6deg); } to { transform: translateX(2px) rotate(6deg); } }
+@keyframes clawd-groove { from { transform: rotate(-25deg); } to { transform: rotate(25deg); } }
+@keyframes clawd-step { to { transform: translateY(-1.5px); } }
+@keyframes clawd-sigh { 0%, 100% { transform: translateY(1px); } 45% { transform: none; } 65% { transform: translateY(1.5px) scaleY(.95); } }
+@keyframes clawd-sleep { from { transform: translateY(1px) rotate(3deg) scaleY(.93); } to { transform: translateY(1px) rotate(3deg); } }
 
 /* Surprise me: one card, dealt in the middle of the screen */
 .wonder { width: min(21rem, 90vw); margin: auto; padding: 1.25rem; border-radius: 1.75rem; text-align: center; overflow-x: hidden; animation: offer .4s cubic-bezier(.3, 1.6, .5, 1); }
@@ -381,7 +421,7 @@ main .rail .card.popped { transform: scale(1.14); }
 .columns .score { border-top: 1px solid var(--line); color: var(--soft); padding-top: .25rem; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@media (prefers-reduced-motion: reduce) { #menu, .art img, .cat *, .wonder, .wonder *, .pickers { animation: none !important; } * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { #menu, .art img, .cat *, .clawd *, .wonder, .wonder *, .pickers { animation: none !important; } * { transition: none !important; } }
 
 #toast {
   position: fixed; left: 50%; bottom: calc(4.5rem + env(safe-area-inset-bottom)); transform: translateX(-50%);

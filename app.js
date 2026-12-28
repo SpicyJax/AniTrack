@@ -2,6 +2,7 @@ import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise
 import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadEpisodes, loadVolumes, setsOf } from './sources.js';
 import * as store from './store.js';
 import { playfulCat } from './cats.js';
+import { dressedClawd } from './clawd.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -427,6 +428,7 @@ async function drawHero() {
       h('h1', {}, item.title),
       h('p', { className: 'soft' }, [KIND_NAME[item.kind], item.year, ...item.genres.slice(0, 2)].filter(Boolean).join(', ')))),
     h('div', { className: 'row' }, h('button', { className: 'btn main', onclick: () => openDetail(item) }, 'See details'))));
+  follow();
   if (!changed || item.banner !== undefined || !['anime', 'manga', 'tv'].includes(item.kind)) return;
   try {
     item.banner = (await loadInfo(item)).banner || '';
@@ -464,7 +466,7 @@ function pop(els) {
 }
 document.addEventListener('pointerover', (e) => {
   const el = e.pointerType === 'mouse' && mouse.matches && e.target.closest('.card');
-  if (el) pop([el]);
+  if (el) { pop([el]); follow(); }
 });
 function popInView(target) {
   const el = target === document ? document.documentElement : target;
@@ -483,6 +485,7 @@ document.addEventListener('scroll', ({ target }) => {
 
 function card(item, meta = facts(item)) {
   const el = h('div', { className: 'card', role: 'listitem' });
+  el.item = item;
   const art = cover(item);
   const mark = h('span', { className: 'mark' });
   art.append(mark);
@@ -512,6 +515,39 @@ function problem(error, retry) {
 }
 
 /* ---------- For you ---------- */
+
+// The art behind For you is that of the title being looked at: the one under the mouse,
+// else the middle one of the row being scrolled, or of the row nearest the middle.
+let scene = h('div');
+let looking = 0;
+const nearest = (els, across) => {
+  const off = (el) => { const b = el.getBoundingClientRect(); return Math.abs(across ? b.left + b.width / 2 - innerWidth / 2 : b.top + b.height / 2 - innerHeight / 2); };
+  return els.reduce((a, b) => (off(b) < off(a) ? b : a));
+};
+function follow(target) {
+  if (looking || !scene.isConnected) return;
+  looking = setTimeout(() => {
+    looking = 0;
+    if (!scene.isConnected) return;
+    const pointed = mouse.matches && view.querySelector('.card:hover');
+    const rows = [...view.querySelectorAll('.rail')].filter((el) => el.offsetParent && el.children.length);
+    if (featured) rows.push(hero);
+    if (!rows.length) return;
+    const row = rows.includes(target) ? target : nearest(rows);
+    paintScene(pointed ? pointed.item : row === hero ? featured : nearest([...row.children], true).item);
+  }, 120);
+}
+function paintScene(item) {
+  const src = item?.cover || item?.banner;
+  if (!src || scene.dataset.src === src) return;
+  scene.dataset.src = src;
+  const box = scene;
+  const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src });
+  // Fades in over the last one, which goes once it is covered.
+  img.onload = () => { if (box.dataset.src === src) box.append(img); };
+  img.onanimationend = () => { while (box.firstChild !== img) box.firstChild.remove(); };
+}
+document.addEventListener('scroll', (e) => follow(e.target), { capture: true, passive: true });
 
 // What For you is showing, so a small change can re-rank it without starting over.
 let shown = null;
@@ -553,13 +589,14 @@ async function showNext(turn) {
   hero = h('div');
   picks = {};
   upNext = h('div');
+  scene = h('div', { className: 'scene' });
   const status = h('p', { className: 'soft middle', role: 'status' }, sources.length ? 'Finding matches…' : 'Popular titles for now. Finish and rate a few, and this page will follow your taste.');
   const rails = h('div');
   const results = [];
   shown = { ids: sources.map((s) => s.id).join(), box: rails, results, done: false, turn };
   view.replaceChildren(
     chips(TABS, state.forYou, (kind) => { state.forYou = kind; showNext(++drawing); }, 'tabs', 'Format'),
-    hero, status, upNext, rails);
+    hero, status, upNext, rails, scene);
   drawUpNext();
   let failure;
   // Series already looked up come from this device, so they show at once.
@@ -631,6 +668,7 @@ function drawRails() {
     for (const i of extra) for (const id of identity(i)) used.add(id);
     rail.append(...extra.map((i) => card(i, `Popular in ${genre}`)));
     row.hidden = !rail.children.length;
+    follow();
   };
   const thin = rows.filter((r) => r.items.length < 6);
   const waiting = thin.filter((r) => !popular.has(`${kind}:${r.genre}`));
@@ -1548,7 +1586,7 @@ function openMenu() {
   const link = (text, open) => h('button', { onclick: () => { menu.close(); open(); } }, text);
   menu.replaceChildren(
     h('button', { className: 'round', 'aria-label': 'Close menu', onclick: () => menu.close() }, '✕'),
-    link('Settings', openSettings), link('Info', openInfo));
+    link('Settings', openSettings), link('Info', openInfo), dressedClawd());
   menu.showModal();
 }
 $('menu-open').onclick = openMenu;
