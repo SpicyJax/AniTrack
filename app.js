@@ -12,7 +12,7 @@ const toastBox = $('toast');
 const sheet = $('sheet'); // small menus, such as reasons
 const menu = $('menu');
 const library = new Map();
-const state = { view: 'next', forYou: '', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', listKind: '', listStatus: 'done', listFilters: {}, filtersOpen: false };
+const state = { view: 'next', forYou: '', kind: 'anime', q: '', genre: '', years: '', sort: 'popular', statKind: '', listKind: '', listStatus: 'done', listFilters: {}, filtersOpen: false };
 let drawing = 0; // rises on every screen change, so late results from an old screen are dropped
 
 function h(tag, props = {}, ...children) {
@@ -1169,15 +1169,27 @@ function track(entry) {
 
 /* ---------- Stats ---------- */
 
+// The whole page counts one format, or all of them while state.statKind is ''.
+const counted = () => [...library.values()].filter((e) => !state.statKind || e.kind === state.statKind);
+
+// A part of the page that folds away. It stays as it was left while the app is open.
+const unfolded = { ratings: true, genres: true };
+function fold(id, name, glance, ...content) {
+  const el = h('details', { className: 'fold', open: !!unfolded[id], ontoggle: () => { unfolded[id] = el.open; } },
+    h('summary', {}, h('h2', {}, name), glance ? h('span', { className: 'meta' }, glance) : ''),
+    h('div', {}, ...content));
+  return el;
+}
+
 // What was finished against what was started and left, one split bar per format.
 function finishedOrNot() {
-  const kinds = completion([...library.values()]);
+  const kinds = completion(counted());
   const sum = (key) => kinds.reduce((n, k) => n + k[key], 0);
   const part = (n, className) => (n ? h('i', { className, style: `flex:${n}` }) : '');
-  return [
-    h('h2', {}, 'Finished or left unfinished'),
+  const all = sum('done') + sum('left');
+  return fold('left', 'Finished or left', all ? `${sum('done')} of ${all}` : '',
     ...(kinds.length ? [
-      h('p', {}, `You finished ${sum('done')} of the ${sum('done') + sum('left')} ${sum('done') + sum('left') === 1 ? 'title' : 'titles'} you started.`),
+      h('p', {}, `You finished ${sum('done')} of the ${all} ${all === 1 ? 'title' : 'titles'} you started.`),
       h('table', { className: 'bars' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Format'), h('th', {}),
           h('th', { className: 'num' }, h('i', { className: 'key done' }), 'Finished'), h('th', { className: 'num' }, h('i', { className: 'key left' }), 'Unfinished'))),
@@ -1186,8 +1198,7 @@ function finishedOrNot() {
           h('td', { className: 'wide' }, h('span', { className: 'split' }, part(done, 'done'), part(left, 'left'))),
           h('td', { className: 'num' }, String(done)),
           h('td', { className: 'num' }, String(left)))))),
-    ] : [h('p', { className: 'soft' }, 'Nothing started yet. Titles you finish, watch or read are compared here.')]),
-  ];
+    ] : [h('p', { className: 'soft' }, 'Nothing started here yet.')]));
 }
 
 function openStarted(kind) {
@@ -1196,11 +1207,11 @@ function openStarted(kind) {
   openSheet(h('h1', { id: 'sheet-title' }, KINDS[kind]), ...group('Unfinished', of('doing'), progressText), ...group('Finished', of('done')));
 }
 
-function openFinished(name, test) {
-  const list = [...library.values()].filter((e) => e.status === 'done' && test(e)).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+function openFinished(name, test, order = 'highest rated first') {
+  const list = counted().filter((e) => e.status === 'done' && test(e)).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || b.updated - a.updated);
   openSheet(
     h('h1', { id: 'sheet-title' }, name),
-    h('p', { className: 'soft' }, `${list.length} finished, highest rated first`),
+    h('p', { className: 'soft' }, [KINDS[state.statKind], `${list.length} finished`, order].filter(Boolean).join(', ')),
     cards('grid', list, (e) => [KIND_NAME[e.kind], e.year].filter(Boolean).join(', ')));
 }
 
@@ -1240,43 +1251,48 @@ async function gatherLengths(onChange) {
   }
 }
 
-// Hours watched and read, from the length of each episode, film, chapter and book.
+// The totals at the top, and the hours per format. Hours come from the length of each
+// episode, film, chapter and book, so they are drawn again as lengths arrive.
 let drawTime = () => {};
-function timeSection() {
-  const box = h('section');
+function totals(s) {
+  const tiles = h('div');
+  const byFormat = h('div');
   drawTime = () => {
-    const { kinds, watched, read, unknown } = timeStats([...library.values()]);
+    const { kinds, watched, read, unknown } = timeStats(counted());
     const most = Math.max(...Object.values(kinds));
     const rows = Object.entries(kinds).filter(([, minutes]) => minutes).sort((x, y) => y[1] - x[1]);
+    const reads = ['manga', 'book'].includes(state.statKind);
+    const tile = (name, value) => h('div', {}, h('dt', {}, name), h('dd', {}, value));
     const note = [
       measuring && 'Still looking up some lengths…',
       !measuring && unknown && `${unknown} ${unknown === 1 ? 'title has' : 'titles have'} no known length, so ${unknown === 1 ? 'it isn’t' : 'they aren’t'} counted.`,
       read && 'Reading time is an estimate: 5 minutes a manga chapter, 20 a light novel chapter and 1¼ a book page.',
     ].filter(Boolean).join(' ');
-    box.replaceChildren(
-      h('h2', {}, 'Your time'),
-      h('dl', { className: 'tiles' },
-        h('div', {}, h('dt', {}, 'Watching'), h('dd', {}, longTime(watched))),
-        h('div', {}, h('dt', {}, 'Reading (estimate)'), h('dd', {}, longTime(read)))),
+    tiles.replaceChildren(h('dl', { className: 'tiles' },
+      tile('Finished', String(s.finished)),
+      tile('Average rating', s.average == null ? '–' : s.average.toFixed(1)),
+      reads ? '' : tile('Time watching', longTime(watched)),
+      state.statKind && !reads ? '' : tile('Time reading', longTime(read))));
+    byFormat.replaceChildren(
       rows.length ? h('table', { className: 'bars plain' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Format'), h('th', { colSpan: 2, className: 'num' }, 'Time'))),
         h('tbody', {}, rows.map(([kind, minutes]) => h('tr', {},
           h('th', { scope: 'row' }, KINDS[kind]),
           h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(minutes / most) * 100}%` })),
-          h('td', { className: 'num' }, longTime(minutes)))))) : '',
+          h('td', { className: 'num' }, longTime(minutes)))))) : h('p', { className: 'soft' }, 'No time counted yet.'),
       note ? h('p', { className: 'soft', role: 'status' }, note) : '');
   };
   gatherLengths(() => drawTime());
   drawTime();
-  return box;
+  return [tiles, fold('time', 'Your time', '', byFormat)];
 }
 
 /* The people behind the titles: who turns up in more than one. */
 
 const CREWS = {
-  voice: { kinds: ['anime'], name: 'Voice actors', counted: 'Counts anime you’ve finished or are watching. Seasons of the same show count once.' },
-  actor: { kinds: ['tv', 'movie'], name: 'Actors', counted: 'Counts movies and TV shows you’ve finished or are watching.' },
-  author: { kinds: ['manga', 'book'], name: 'Authors', counted: 'Counts manga and books you’ve finished or are reading.' },
+  voice: { kinds: ['anime'], name: 'Voice actors', counted: { '': 'Counts anime you’ve finished or are watching. Seasons of the same show count once.' } },
+  actor: { kinds: ['tv', 'movie'], name: 'Actors', counted: { '': 'Counts movies and TV shows you’ve finished or are watching.', tv: 'Counts TV shows you’ve finished or are watching.', movie: 'Counts movies you’ve finished or are watching.' } },
+  author: { kinds: ['manga', 'book'], name: 'Authors', counted: { '': 'Counts manga and books you’ve finished or are reading.', manga: 'Counts manga you’ve finished or are reading.', book: 'Counts books you’ve finished or are reading.' } },
 };
 const PICTURED = 2; // saved people and roles from before this lack the characters' pictures
 const crews = new Map(); // item id -> { v, at, people }
@@ -1325,25 +1341,25 @@ async function gatherPeople(onChange) {
 const pictureOf = (roles) => roles.find((r) => r.image)?.image;
 let drawPeople = () => {};
 function peopleSection() {
+  const only = state.statKind;
+  if (only) state.crew = Object.keys(CREWS).find((c) => CREWS[c].kinds.includes(only));
   state.crew ||= Object.keys(CREWS).find((c) => begun(CREWS[c].kinds).length) || 'voice';
   let all = false;
   let drawn = '';
-  const title = h('h2');
   const tabs = h('div');
-  const counted = h('p', { className: 'soft' });
+  const about = h('p', { className: 'soft' });
   const list = h('div');
   const note = h('div', { role: 'status' });
   const start = () => { gatherPeople(() => drawPeople()); drawPeople(); };
 
   drawPeople = () => {
-    const { kinds, name, counted: words } = CREWS[state.crew];
-    const titles = begun(kinds);
+    const { kinds, counted: words } = CREWS[state.crew];
+    const titles = begun(only ? [only] : kinds);
     const missing = titles.filter((e) => !crews.has(e.id)).length;
     const everyone = recurring(titles, (e) => crews.get(e.id)?.people || []);
     const top = everyone.slice(0, all ? 50 : 8).map((p) => ({ ...p, image: p.image || faces.get(p.url) || '' }));
     const looking = meeting && missing > 0;
-    title.textContent = `Most recurring ${name.toLowerCase()}`;
-    counted.textContent = words;
+    about.textContent = words[only] || words[''];
     note.replaceChildren(looking ? h('p', { className: 'soft' }, 'Still looking up some titles…')
       : missing ? problem({ message: `Could not look up ${missing} ${missing === 1 ? 'title' : 'titles'}.` }, start)
       : !titles.length ? h('p', { className: 'soft' }, 'Nothing started here yet.')
@@ -1352,14 +1368,14 @@ function peopleSection() {
     const now = JSON.stringify([state.crew, all, looking, everyone.length, top.map((p) => [p.name, p.image, p.stories.map((s) => [s.entry.id, pictureOf(s.roles)])])]);
     if (now === drawn) return;
     drawn = now;
-    tabs.replaceChildren(chips(Object.fromEntries(Object.entries(CREWS).map(([id, c]) => [id, c.name])), state.crew, (id) => { state.crew = id; all = false; drawPeople(); }, 'row kinds', 'People'));
+    if (!only) tabs.replaceChildren(chips(Object.fromEntries(Object.entries(CREWS).map(([id, c]) => [id, c.name])), state.crew, (id) => { state.crew = id; all = false; drawPeople(); }, 'row kinds', 'People'));
     list.replaceChildren(
       h('ul', { className: 'todo crew' }, top.map((p) => crewRow(p, state.crew)), looking ? Array.from({ length: Math.max(0, 8 - top.length) }, emptyRow) : []),
       everyone.length > 8 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { all = !all; drawPeople(); } }, all ? 'Show fewer people' : 'Show more people')) : '');
     findFaces(top);
   };
   start();
-  return h('section', {}, title, tabs, counted, list, note);
+  return fold('people', only ? `Most recurring ${CREWS[state.crew].name.toLowerCase()}` : 'Most recurring people', '', tabs, about, list, note);
 }
 
 async function findFaces(people) {
@@ -1396,67 +1412,69 @@ function openRecurring(who, crew) {
 
 // Which release years the finished titles come from.
 function yearChart() {
-  const box = h('section');
-  let kind = '';
+  const box = h('div');
+  const { years, top, unknown } = yearStats(counted());
+  const most = Math.max(...years.map((y) => y.count));
   let all = false;
   const draw = () => {
-    const { years, top, unknown } = yearStats([...library.values()], kind);
-    const most = Math.max(...years.map((y) => y.count));
     const note = [top && `Most came out in the ${top.year}s (${top.count})`, unknown && `${unknown} with no known year`].filter(Boolean).join(', ');
     box.replaceChildren(
-      h('h2', {}, 'Release years'),
-      chips({ '': 'All', ...TABS }, kind, (k) => { kind = k; all = false; draw(); }, 'row kinds', 'Format'),
       h('p', { className: 'soft' }, note || 'Nothing finished here yet.'),
       years.length ? h('table', { className: 'bars' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Year'), h('th', { colSpan: 2, className: 'num' }, 'Finished'))),
-        h('tbody', {}, years.slice(0, all ? undefined : 10).map((y) => h('tr', { onclick: () => openFinished(`Released in ${y.year}`, (e) => e.year === y.year && (!kind || e.kind === kind)) },
+        h('tbody', {}, years.slice(0, all ? undefined : 10).map((y) => h('tr', { onclick: () => openFinished(`Released in ${y.year}`, (e) => e.year === y.year) },
           h('th', { scope: 'row' }, h('button', {}, String(y.year))),
           h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(y.count / most) * 100}%` })),
           h('td', { className: 'num' }, String(y.count)))))) : '',
       years.length > 10 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { all = !all; draw(); } }, all ? 'Show fewer years' : 'Show all years')) : '');
   };
   draw();
-  return box;
+  return fold('years', 'Release years', top ? `Mostly ${top.year}s` : '', box);
 }
 
-function showStats() {
-  const s = stats([...library.values()]);
-  view.replaceChildren(h('h1', {}, 'Your stats'));
-  view.append(...finishedOrNot());
-  if ([...library.values()].some((e) => e.status === 'done' || e.status === 'doing')) view.append(timeSection());
-  if (!s.finished) {
-    view.append(h('h2', {}, 'Finished'), h('p', {}, 'Finish and rate a few titles, and your top genres and ratings will appear here.'),
-      h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
-    return;
-  }
-  const most = Math.max(...s.genres.map((g) => g.count));
+// How many titles got each score. Tapping a column shows them.
+function ratingChart(s) {
   const tallest = Math.max(...s.ratings);
-  view.append(
-    h('dl', { className: 'tiles' },
-      h('div', {}, h('dt', {}, 'Finished'), h('dd', {}, String(s.finished))),
-      h('div', {}, h('dt', {}, 'Average rating'), h('dd', {}, s.average == null ? '–' : s.average.toFixed(1)))),
-    h('h2', {}, 'Top genres'),
+  const without = s.finished - s.rated;
+  return fold('ratings', 'Your ratings', s.rated ? `${s.rated} rated` : '',
+    s.rated ? h('p', { className: 'soft' }, 'Tap a score to see its titles.') : h('p', { className: 'soft' }, 'You haven’t rated anything here yet.'),
+    s.rated ? h('ol', { className: 'columns' }, s.ratings.map((n, i) => {
+      const score = h('span', { className: 'score' }, String(i + 1));
+      return h('li', {}, n
+        ? h('button', { 'aria-label': `Rated ${i + 1}: ${n} ${n === 1 ? 'title' : 'titles'}`, onclick: () => openFinished(`Rated ${i + 1}`, (e) => e.rating === i + 1, '') },
+          h('span', {}, String(n)), h('i', { style: `height:${(n / tallest) * 75}%` }), score)
+        : score);
+    })) : '',
+    s.rated && without ? h('p', { className: 'soft' }, `${without} finished ${without === 1 ? 'title has' : 'titles have'} no rating yet.`) : '');
+}
+
+function genreChart(s) {
+  const most = Math.max(...s.genres.map((g) => g.count));
+  return fold('genres', 'Top genres', s.genres[0]?.name,
     s.genres.length
       ? h('table', { className: 'bars' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Genre'), h('th', { colSpan: 2, className: 'num' }, 'Finished'), h('th', { className: 'num' }, 'Your average'))),
-        h('tbody', {}, s.genres.slice(0, state.allGenres ? undefined : 8).map((g) => h('tr', { onclick: () => openFinished(g.name, (e) => e.genres.includes(g.name)) },
+        h('tbody', {}, s.genres.slice(0, state.allGenres ? undefined : 6).map((g) => h('tr', { onclick: () => openFinished(g.name, (e) => e.genres.includes(g.name)) },
           h('th', { scope: 'row' }, h('button', {}, g.name)),
           h('td', { className: 'wide' }, h('span', { className: 'bar', style: `width:${(g.count / most) * 100}%` })),
           h('td', { className: 'num' }, String(g.count)),
           h('td', { className: 'num' }, g.average == null ? '–' : g.average.toFixed(1))))))
-      : h('p', {}, 'The titles you’ve finished don’t list any genres.'),
-    s.genres.length > 8 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { state.allGenres = !state.allGenres; showStats(); } }, state.allGenres ? 'Show fewer genres' : 'Show all genres')) : '',
-    peopleSection(),
-    yearChart(),
-    h('h2', {}, 'Your ratings'),
-    s.rated
-      ? h('ol', { className: 'columns' }, s.ratings.map((n, i) => h('li', {},
-        h('span', { className: 'unseen' }, `Rated ${i + 1}: `),
-        n ? h('span', {}, String(n)) : h('span', { className: 'unseen' }, '0'),
-        n ? h('i', { style: `height:${(n / tallest) * 75}%` }) : '',
-        h('span', { className: 'score', 'aria-hidden': 'true' }, String(i + 1)))))
-      : h('p', {}, 'You haven’t rated anything yet.'),
-    s.rated > 0 && s.rated < s.finished ? h('p', { className: 'soft' }, `${s.finished - s.rated} finished ${s.finished - s.rated === 1 ? 'title has' : 'titles have'} no rating yet.`) : '');
+      : h('p', { className: 'soft' }, s.finished ? 'The titles you’ve finished don’t list any genres.' : 'Nothing finished here yet.'),
+    s.genres.length > 6 ? h('div', { className: 'row' }, h('button', { className: 'btn', onclick: () => { state.allGenres = !state.allGenres; showStats(); } }, state.allGenres ? 'Show fewer genres' : 'Show all genres')) : '');
+}
+
+function showStats() {
+  view.replaceChildren(h('h1', {}, 'Your stats'));
+  if (!begun(Object.keys(KINDS)).length) {
+    view.append(h('p', {}, 'Finish and rate a few titles, and your top genres and ratings will appear here.'),
+      h('button', { className: 'btn main', onclick: () => go('browse') }, 'Browse the catalog'));
+    return;
+  }
+  const s = stats(counted());
+  const [tiles, time] = totals(s);
+  view.append(
+    chips({ '': 'All', ...TABS }, state.statKind, (kind) => { state.statKind = kind; state.allGenres = false; showStats(); }, 'tabs', 'Format'),
+    tiles, ratingChart(s), genreChart(s), finishedOrNot(), peopleSection(), yearChart(), time);
 }
 
 /* ---------- One title ---------- */

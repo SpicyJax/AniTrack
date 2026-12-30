@@ -458,8 +458,8 @@ export function fitsFilters(e, { genre, years, score }) {
 }
 
 // Finished titles by the year they came out, newest first.
-export function yearStats(library, kind) {
-  const done = library.filter((e) => e.status === 'done' && (!kind || e.kind === kind));
+export function yearStats(library) {
+  const done = library.filter((e) => e.status === 'done');
   const count = (of) => {
     const totals = new Map();
     for (const e of done) if (e.year) totals.set(of(e.year), (totals.get(of(e.year)) || 0) + 1);

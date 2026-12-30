@@ -434,9 +434,11 @@ main .rail .card.popped { transform: scale(1.14); }
 }
 
 /* One measure per chart, so one colour. Every bar carries its own number. */
-.tiles { display: flex; flex-wrap: wrap; gap: 1rem 2.5rem; margin: 1rem 0; }
+.fold h2 { margin: 0; }
+.fold > div { padding-bottom: 1.25rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .9rem 1.5rem; max-width: 40rem; margin: 1rem 0; }
 .tiles dt { color: var(--soft); font-size: .875rem; }
-.tiles dd { margin: 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
+.tiles dd { margin: 0; font-size: 1.6rem; font-weight: 700; line-height: 1.2; }
 .bars { border-collapse: collapse; width: 100%; max-width: 40rem; }
 .bars th { font-weight: 400; text-align: left; white-space: nowrap; padding: .3rem .75rem .3rem 0; }
 .bars:not(.plain) tbody tr { cursor: pointer; }
@@ -454,6 +456,8 @@ main .rail .card.popped { transform: scale(1.14); }
 .key { display: inline-block; width: .6rem; height: .6rem; margin-right: .3rem; border-radius: 2px; }
 .columns { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; max-width: 40rem; margin: 0; padding: 0; list-style: none; text-align: center; font-variant-numeric: tabular-nums; }
 .columns li { display: flex; flex-direction: column; justify-content: flex-end; height: 11rem; }
+.columns button { display: flex; flex-direction: column; justify-content: flex-end; width: 100%; height: 100%; padding: 0; border: 0; background: none; }
+.columns button .score { color: var(--ink); text-decoration: underline; text-decoration-color: var(--soft); text-underline-offset: .2em; }
 .columns i { display: block; width: 70%; margin: .2rem auto 0; background: var(--accent); border-radius: 4px 4px 0 0; }
 .columns .score { border-top: 1px solid var(--line); color: var(--soft); padding-top: .25rem; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

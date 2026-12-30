@@ -232,7 +232,6 @@ test('release years', () => {
   const all = yearStats(list);
   assert.deepEqual(all.years, [{ year: 2024, count: 1 }, { year: 2012, count: 2 }]);
   assert.deepEqual([all.top, all.unknown], [{ year: 2010, count: 2 }, 1]);
-  assert.deepEqual(yearStats(list, 'book').years, [{ year: 2024, count: 1 }]);
   assert.equal(yearStats([]).top, null);
 });
 
