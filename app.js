@@ -616,24 +616,32 @@ const ICONS = {
   movie: 'M3 9h18v11H3zM3 9l1-4.500 17-1V9M8 4.300L6.500 9M13.500 4L12 9M19 3.700L17.500 9',
   book: 'M5 4.500A2.500 2.500 0 0 1 7.500 2H19v16H7.500A2.500 2.500 0 0 0 5 20.500zM5 20.500A2 2 0 0 0 7 22h12v-4M9 7h6',
 };
+// One wide box per format, with art from the title last touched in it.
+function formatBoxes(pick) {
+  const latest = [...library.values()].sort((a, b) => b.updated - a.updated);
+  return h('div', { className: 'formats' }, Object.entries(KINDS).map(([kind, name]) => {
+    const tile = h('button', { className: `format ${kind}`, onclick: () => pick(kind) });
+    const src = latest.find((e) => e.kind === kind && e.status !== 'no' && e.cover)?.cover;
+    if (src) {
+      const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src });
+      img.onerror = () => img.remove();
+      tile.append(img);
+    }
+    tile.append(icon(ICONS[kind]), h('span', { className: 'name' }, name));
+    return tile;
+  }));
+}
+
+function icon(path) {
+  const el = h('span', { className: 'icon' });
+  el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+  return el;
+}
+
 function showFormats() {
   shown = null;
-  const latest = [...library.values()].sort((a, b) => b.updated - a.updated);
   view.replaceChildren(h('h1', { className: 'middle' }, 'What are you in the mood for?'),
-    h('div', { className: 'formats' }, Object.entries(KINDS).map(([kind, name]) => {
-      const own = latest.filter((e) => e.kind === kind && e.status !== 'no');
-      const tile = h('button', { className: `format ${kind}`, onclick: () => { leaveHome(); state.forYou = kind; scrollTo(0, 0); showNext(++drawing); } });
-      const src = own.find((e) => e.cover)?.cover;
-      if (src) {
-        const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src });
-        img.onerror = () => img.remove();
-        tile.append(img);
-      }
-      const icon = h('span', { className: 'icon' });
-      icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[kind]}"/></svg>`;
-      tile.append(icon, h('span', { className: 'name' }, name), h('span', { className: 'meta' }, own.length ? `${own.length} on your list` : 'Start exploring'));
-      return tile;
-    })));
+    formatBoxes((kind) => { deeper(1); state.forYou = kind; scrollTo(0, 0); showNext(++drawing); }));
   gatherSets();
 }
 
@@ -704,10 +712,10 @@ function drawRails() {
   const scrolled = Object.fromEntries([...box.querySelectorAll('.rail')].map((r) => [r.dataset.genre, r.scrollLeft]));
   const groups = byGenre(picks[kind]);
   if (done) {
-    // At least six rows, starting with the genres rated best.
+    // At least twelve rows where there are enough genres, starting with the genres rated best.
     const taste = genreTaste(entries);
     const more = genresFor(kind).filter((g) => (taste[g] ?? 0) >= 0).sort((a, b) => (taste[b] ?? 0) - (taste[a] ?? 0));
-    for (const g of more) if (groups.length < 6 && !groups.some(([name]) => name === g)) groups.push([g, []]);
+    for (const g of more) if (groups.length < 12 && !groups.some(([name]) => name === g)) groups.push([g, []]);
   }
   const used = new Set(groups.flatMap(([, items]) => items).flatMap(identity));
   const rows = groups.map(([genre, items]) => {
@@ -858,8 +866,14 @@ function genresFor(kind) {
 /* ---------- My list ---------- */
 
 function showList() {
+  if (!state.listKind) {
+    view.replaceChildren(h('h1', { className: 'middle' }, 'My list'),
+      formatBoxes((kind) => { deeper(2); state.listKind = kind; state.listFilters = {}; state.filtersOpen = false; scrollTo(0, 0); showList(); }));
+    gatherSets();
+    return;
+  }
   const filters = state.listFilters;
-  const all = [...library.values()].filter((e) => e.status === state.listStatus && (!state.listKind || e.kind === state.listKind));
+  const all = [...library.values()].filter((e) => e.status === state.listStatus && e.kind === state.listKind);
   const mine = all.filter((e) => fitsFilters(e, filters)).sort((a, b) => b.updated - a.updated);
   const count = Object.values(filters).filter(Boolean).length;
   const filtered = count > 0;
@@ -877,11 +891,12 @@ function showList() {
   const meta = { no: whyNot, doing: progressText }[state.listStatus];
   const groups = together && canBundle ? bundle(mine, setOf) : mine.map((e) => ({ entries: [e] }));
   view.replaceChildren(
-    h('div', { className: 'title' }, h('h1', {}, 'My list'),
-      h('button', { className: 'btn', 'aria-expanded': String(state.filtersOpen), onclick: () => { state.filtersOpen = !state.filtersOpen; showList(); } },
-        count ? `Filters (${count})` : 'Filters')),
+    h('div', { className: 'title' },
+      h('button', { className: 'quiet', 'aria-label': 'Back to all categories', onclick: () => history.back() }, icon('M15 5l-7 7 7 7')),
+      h('h1', {}, KINDS[state.listKind]),
+      h('button', { className: 'quiet', 'aria-label': count ? `Filters, ${count} on` : 'Filters', 'aria-expanded': String(state.filtersOpen), onclick: () => { state.filtersOpen = !state.filtersOpen; showList(); } },
+        count ? String(count) : '', icon('M4 6h16M7 12h10M10 18h4'))),
     chips(STATUSES, state.listStatus, (s) => { state.listStatus = s; showList(); }, 'tabs', 'Status'),
-    chips({ '': 'All', ...TABS }, state.listKind, (k) => { state.listKind = k; showList(); }, 'row kinds', 'Format'),
     state.filtersOpen ? h('div', { className: 'row' },
       select('Genre', 'genre', [['', 'All genres'], ...genres.map((g) => [g, g])].map(option('genre'))),
       select('Score', 'score', option('score')(['', 'Any score']),
@@ -1714,27 +1729,39 @@ function go(name) {
 $('nav').onclick = (e) => {
   const button = e.target.closest('[data-view]');
   if (!button) return;
-  // Tapping For you while there goes back to choosing a format.
-  if (button.dataset.view === 'next' && state.view === 'next') state.forYou = '';
-  if (button.dataset.view !== 'next' || state.forYou) leaveHome();
-  else if (history.state?.away) return history.back(); // popstate draws it
-  go(button.dataset.view);
+  const name = button.dataset.view;
+  // Tapping For you or My list while there goes back to choosing a format.
+  if (name === 'next' && state.view === 'next') state.forYou = '';
+  if (name === 'next' && !state.forYou && depth) return history.go(-depth); // popstate draws it
+  if (depth === 2) { depth = 1; history.back(); }
+  else if (name !== 'next' || state.forYou) deeper(1);
+  state.listKind = '';
+  go(name);
 };
 
 // Home is where a format is chosen. Everywhere else is one step away from it in the
-// browser's history, so the phone's back button returns there before it closes the app.
+// browser's history, and a format in My list is two, so the phone's back button
+// returns the same way before it closes the app.
 history.scrollRestoration = 'manual';
-function leaveHome() {
-  if (!history.state?.away) history.pushState({ away: true }, '');
+let depth = 0;
+if (history.state?.depth) history.go(-history.state.depth); // reloaded: the app starts at home again
+function deeper(to) {
+  if (depth >= to) return;
+  depth = to;
+  history.pushState({ depth }, '');
 }
 addEventListener('popstate', () => {
-  if (history.state?.away) return;
+  const now = history.state?.depth || 0;
+  if (now >= depth) return;
   // Most phones close an open window themselves on back. For the rest, close it and stay on the page.
   const open = [...document.querySelectorAll('dialog[open]')].at(-1);
   if (open) {
     open.close();
     return history.forward();
   }
+  depth = now;
+  state.listKind = '';
+  if (now) return go('list');
   state.forYou = '';
   go('next');
 });

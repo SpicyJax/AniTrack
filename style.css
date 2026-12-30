@@ -50,7 +50,14 @@ svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-wi
 .hero .row { padding: 0 1rem; margin-top: 1rem; }
 .hero .btn { flex: 1; }
 .title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .5rem; }
-.title h1 { margin: 0; }
+.title h1 { flex: 1; margin: 0; }
+/* Icon buttons that stay in the background until they are in use */
+.quiet { display: flex; align-items: center; justify-content: center; gap: .3rem; min-width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; background: none; font-size: .85rem; font-weight: 600; opacity: .5; -webkit-tap-highlight-color: transparent; }
+.quiet:first-child { margin-left: -.9rem; margin-right: -.9rem; }
+.quiet:last-child { margin-right: -.7rem; }
+.quiet .icon, .quiet svg { display: block; width: 1.25rem; height: 1.25rem; }
+.quiet:is([aria-expanded=true], :focus-visible, :active) { opacity: 1; }
+.quiet[aria-label*=' on'] { color: var(--accent); opacity: 1; }
 /* The cat's paws rest on the search box right below. */
 .perch { position: relative; margin-top: -.5rem; }
 .cat { width: 7.5rem; margin: 0 .5rem -.1rem auto; }
@@ -282,9 +289,8 @@ main:has(.scene) { --soft: light-dark(#434b52, #c3cbd2); } /* stays readable ove
 
 /* For you starts with a choice of format */
 .middle { max-width: none; text-align: center; }
-.formats { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
-.format { position: relative; display: grid; align-content: end; justify-items: start; min-height: 9.5rem; padding: .9rem; overflow: hidden; border: 0; border-radius: 1.4rem; background: linear-gradient(150deg, var(--spine), #14181c 130%); color: #fff; text-align: left; transition: transform .22s cubic-bezier(.3, 1.8, .5, 1); }
-.format:last-child { grid-column: 1 / -1; }
+.formats { display: grid; gap: .7rem; max-width: 40rem; margin: auto; }
+.format { position: relative; display: grid; align-content: end; justify-items: start; height: 6.75rem; padding: .8rem .9rem; overflow: hidden; border: 0; border-radius: 1.4rem; background: linear-gradient(150deg, var(--spine), #14181c 130%); color: #fff; text-align: left; transition: transform .22s cubic-bezier(.3, 1.8, .5, 1); }
 .format:active { transform: scale(.96); }
 .format img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 25%; }
 .format::before { content: ''; position: absolute; z-index: 1; inset: 0; background: linear-gradient(rgb(12 15 18 / .15), rgb(12 15 18 / .88)); }
@@ -292,7 +298,6 @@ main:has(.scene) { --soft: light-dark(#434b52, #c3cbd2); } /* stays readable ove
 .format .icon { display: grid; place-items: center; width: 2.4rem; height: 2.4rem; margin-bottom: auto; border-radius: 50%; background: var(--spine); }
 .format .icon svg { width: 1.35rem; height: 1.35rem; }
 .format .name { margin-top: .5rem; font-size: 1.15rem; }
-.format .meta { color: #dfe4e8; }
 main .tabs + div .hero { margin-top: -.75rem; }
 
 /* Show up under the search box when it is tapped */

@@ -174,7 +174,7 @@ export function surprise(pool, seen = [], random = Math.random) {
 
 // Splits ranked titles into rows by genre, biggest first: [[genre, items]]. Each
 // title sits in one row only, or the same few would lead every row.
-export function byGenre(items, rows = 8, size = 10) {
+export function byGenre(items, rows = 16, size = 10) {
   let left = [...items];
   const groups = [];
   while (left.length && groups.length < rows) {
