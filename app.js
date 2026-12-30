@@ -1,4 +1,4 @@
-import { KINDS, STATUSES, GENRES, identity, pickSources, rank, blocker, surprise, byGenre, genreTaste, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, recurring, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
+import { KINDS, STATUSES, GENRES, norm, baseTitle, identity, pickSources, rank, blocker, surprise, byGenre, genreTaste, stats, completion, nextPart, setProgress, bundle, seasonAt, fitsFilters, yearStats, timeStats, recurring, longTime, UNITS, progressText, watched, markParts, nextUnseen, partGroups, duration, readBackup, writeBackup } from './core.js';
 import { browse, similar, loadInfo, loadLengths, loadCast, loadRoles, loadPeople, loadPhotos, peopleBatch, loadEpisodes, loadVolumes, setsOf } from './sources.js';
 import * as store from './store.js';
 import { playfulCat, gift } from './cats.js';
@@ -616,42 +616,57 @@ const ICONS = {
   movie: 'M3 9h18v11H3zM3 9l1-4.500 17-1V9M8 4.300L6.500 9M13.500 4L12 9M19 3.700L17.500 9',
   book: 'M5 4.500A2.500 2.500 0 0 1 7.500 2H19v16H7.500A2.500 2.500 0 0 0 5 20.500zM5 20.500A2 2 0 0 0 7 22h12v-4M9 7h6',
 };
-// Art for a format's box. Posters are too small to stretch across it, so it is wide
-// artwork where a catalog has some, or up to four posters side by side.
-async function formatArt(box, entries) {
-  const show = (src, instead) => {
-    const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src });
-    img.onerror = () => {
-      if (instead && instead !== src) {
-        img.src = instead;
-        instead = '';
-      } else img.remove();
-    };
-    return img;
-  };
-  for (const e of entries.slice(0, 3)) {
-    if (!['anime', 'manga', 'tv'].includes(e.kind)) break;
-    if (e.banner === undefined) {
-      try {
-        await keepInfo(e, { banner: '', ...await loadInfo(e) });
-      } catch { break; /* offline: the posters will do */ }
-    }
-    if (e.banner) return box.replaceChildren(show(e.banner, e.cover));
+// What is popular in a format, kept so the boxes fill at once next time.
+async function topOf(kind) {
+  const id = `top:${kind}`;
+  const kept = await store.get('similar', id);
+  if (kept && Date.now() - kept.at < TWO_WEEKS) return kept.items;
+  try {
+    const items = await popularIn(kind, '');
+    await store.put('similar', { id, at: Date.now(), items }).catch(() => {});
+    return items;
+  } catch {
+    return kept?.items || []; // offline: the list's own posters will do
   }
-  box.classList.add('posters');
-  // The larger size of the same poster, where the catalog keeps one.
-  const larger = (src) => src.replace('/cover/medium/', '/cover/large/').replace(/-M\.jpg$/, '-L.jpg');
-  box.replaceChildren(...entries.filter((e) => e.cover).slice(0, 4).map((e) => show(larger(e.cover), e.cover)));
 }
 
-// One wide box per format, with art from the titles last touched in it.
+// Fills a format's box with posters: the best rated on the list, then popular titles.
+const POSTERS = 6;
+async function formatArt(box, kind) {
+  const own = [...library.values()].filter((e) => e.kind === kind && e.status !== 'no')
+    .sort((a, b) => (b.rating || 0) - (a.rating || 0) || b.updated - a.updated);
+  await Promise.all(own.map(keptSets));
+  const seen = new Set();
+  // One poster per series.
+  const once = (i) => {
+    const name = norm(baseTitle(i.title));
+    return i.cover && !seen.has(name) && seen.add(name);
+  };
+  const posters = bundle(own, setOf).map((g) => g.entries.find((e) => e.cover) || g.entries[0]).filter(once);
+  if (posters.length < POSTERS) posters.push(...(await topOf(kind)).filter(isNew()).filter(once));
+  // The larger size of the same poster, where the catalog keeps one.
+  const larger = (src) => src.replace('/cover/medium/', '/cover/large/').replace(/-M\.jpg$/, '-L.jpg');
+  const spare = posters.splice(POSTERS);
+  box.replaceChildren(...posters.map((item) => {
+    const img = h('img', { alt: '', referrerPolicy: 'no-referrer', src: larger(item.cover) });
+    let small = false;
+    // A poster that won't load tries its smaller size, then makes way for another title.
+    img.onerror = () => {
+      if (!small) { small = true; img.src = item.cover; }
+      else if ((item = spare.shift())) { small = false; img.src = larger(item.cover); }
+      else img.remove();
+    };
+    return img;
+  }));
+}
+
+// One wide box per format, filled with posters.
 function formatBoxes(pick) {
-  const latest = [...library.values()].sort((a, b) => b.updated - a.updated);
   return h('div', { className: 'formats' }, Object.entries(KINDS).map(([kind, name]) => {
     const tile = h('button', { className: `format ${kind}`, onclick: () => pick(kind) });
     const art = h('span', { className: 'tile-art' });
     tile.append(art);
-    formatArt(art, latest.filter((e) => e.kind === kind && e.status !== 'no'));
+    formatArt(art, kind);
     tile.append(icon(ICONS[kind]), h('span', { className: 'name' }, name));
     return tile;
   }));
